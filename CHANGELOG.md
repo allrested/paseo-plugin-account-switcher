@@ -13,6 +13,18 @@
 - Import a gateway from one of Paseo's custom Claude providers that carries a base URL and bearer token, from **Find local profiles**.
 - Discover and link existing Claude subscription profiles, prefer subscriptions with more headroom for new agents, and move idle agents between subscriptions with per-agent results.
 
+## 0.11.1 - 2026-11-28
+
+### Changed
+
+- Verified Account Switcher with the Paseo 0.18 SDK and daemon, including the accounts and usage APIs.
+
+## 0.11.0 - 2026-11-24
+
+### Added
+
+- Choose the account for a CLI import using the `account-switcher.account` label (#53).
+
 ### Fixed
 
 - An agent no longer exits at once in a project that pins an old Node through mise, asdf or nvm (#58). The launchers began with `#!/usr/bin/env node` and took the first `node` on the agent's PATH, which could be too old to parse them. Each launcher is now a short shell script that runs the launcher bundle with the Node that runs the plugin; the provider CLI and its tools still see the project's PATH.
