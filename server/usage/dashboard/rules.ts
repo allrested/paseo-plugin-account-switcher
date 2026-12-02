@@ -77,7 +77,7 @@ export function extractReadings(lines: string[], rules: Rule[], now: Date): { wi
       const many = found.length > 1;
       const id = many ? `${slug(rule.label)}-${index + 1}` : slug(rule.label);
       const label = many ? `${rule.label} · ${named ? item.owner : index + 1}` : rule.label;
-      if (rule.type === "percent") windows.push({ id, label, usedPercent: item.value, windowDurationMins: null, resetsAt: resetTime(lines.slice(item.at + 1, item.at + 3), now), ...(many && named ? { owner: item.owner! } : {}) });
+      if (rule.type === "percent") windows.push({ id, label, usedPercent: item.value, windowDurationMins: null, resetsAt: resetTime(lines.slice(item.at + 1, item.at + 3), now), ...(named ? { owner: item.owner! } : {}) });
       else balances.push({ id, label, used: item.value, remaining: null, limit: null, unit: rule.unit ?? "credits", detail: null });
     });
   }

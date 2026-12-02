@@ -13,10 +13,10 @@ describe("dashboard page rules", () => {
       { id: "weekly-1", label: "Weekly · one@example.com", usedPercent: 99, windowDurationMins: null, resetsAt: "2026-11-23T18:00:00.000Z", owner: "one@example.com" },
       { id: "weekly-2", label: "Weekly · two@example.com", usedPercent: 29, windowDurationMins: null, resetsAt: "2026-11-25T19:00:00.000Z", owner: "two@example.com" }] });
   });
-  it("keeps the plain name for a caption that occurs once", () => {
+  it("keeps the plain name for a caption that occurs once, and still names its account", () => {
     const lines = pageLines(fixture("limits.txt"), { after: "team-b" });
     expect(extractReadings(lines, [weekly], now).windows).toEqual([
-      { id: "weekly", label: "Weekly", usedPercent: 50, windowDurationMins: null, resetsAt: "2026-11-27T02:00:00.000Z" }]);
+      { id: "weekly", label: "Weekly", usedPercent: 50, windowDurationMins: null, resetsAt: "2026-11-27T02:00:00.000Z", owner: "three@example.com" }]);
   });
   it("numbers repeated captions that have no email above them", () => {
     const out = extractReadings(["Quota", "10%", "Quota", "20%"], [{ label: "Q", find: "quota", type: "percent" }], now);
