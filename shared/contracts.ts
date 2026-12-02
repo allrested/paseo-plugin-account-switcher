@@ -98,7 +98,7 @@ export const UsageWindowSchema = z.object({
   detail: z.string().nullable().optional(),
   // What a full window stops: every request of the account, one model's requests, or extra paid usage.
   scope: z.enum(["account", "model", "spend"]).optional(),
-  // On a gateway's dashboard that shows several accounts: the account this window belongs to.
+  // On a gateway's dashboard that names accounts, even only one: the account this window belongs to.
   owner: z.string().optional(),
 });
 export type UsageWindow = z.infer<typeof UsageWindowSchema>;

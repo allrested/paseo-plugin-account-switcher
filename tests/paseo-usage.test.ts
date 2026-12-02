@@ -366,6 +366,10 @@ describe("gateways in the Usage view", () => {
       expect(report).toMatchObject({ status: "available", windows: [{ label: "Weekly", usedPct: 29 }, { label: "Weekly · Fable", usedPct: 5 }] });
       expect(report).not.toHaveProperty("balances");
     });
+    it("reports the windows of the only account in the dashboard section", () => {
+      const single = snapshot({ windows: [{ id: "weekly", label: "Weekly", usedPercent: 50, windowDurationMins: null, resetsAt: null, owner: "three@example.com" }], balances: [] });
+      expect(usageReport(single, "three@example.com")).toMatchObject({ status: "available", windows: [{ label: "Weekly", usedPct: 50 }] });
+    });
     it("says so when the dashboard shows no limits for the account", () => {
       expect(usageReport(listed, "three@example.com")).toEqual({ status: "error", error: "The gateway's dashboard shows no limits for this account." });
       expect(usageReport(snapshot({ status: "unavailable", balances: [], error: "Sign in to the dashboard in the shared browser." }), "two@example.com")).toEqual({ status: "error", error: "Sign in to the dashboard in the shared browser." });
