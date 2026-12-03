@@ -4,7 +4,7 @@ import { hashAccountKey, UsageScopeSchema, type UsageSourceRegistration } from "
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { discoverAccounts, registerPaseoUsage, usageKey, usageReport, withSessionId } from "../server/paseo-usage";
 import { parseClaudeUsage, parseCodexUsage } from "../server/usage/parsers";
-import type { StoredAccount } from "../server/store";
+import type { Registry, StoredAccount } from "../server/store";
 import type { UsageSnapshot, UsageWindow } from "../shared/contracts";
 
 // Identities as the probes produce them: Claude hashes email and organisation, Codex uses the ChatGPT account ID.
@@ -17,7 +17,7 @@ const account = (overrides: Partial<StoredAccount> & Pick<StoredAccount, "id">):
   createdAt: "2026-10-01T00:00:00.000Z", home: `/profiles/${overrides.id}`, identityKey: claudeIdentity, generation: 1, loginToken: null,
   ...overrides,
 });
-const registry = (...accounts: StoredAccount[]) => ({ accounts });
+const registry = (...accounts: StoredAccount[]) => ({ accounts, integration: { enabled: false, error: null, providers: ["claude", "codex"] } as Registry["integration"] });
 
 describe("usageKey", () => {
   it("keeps a Codex account ID as it is", () => {
@@ -53,6 +53,47 @@ describe("discoverAccounts", () => {
   it("leaves out the system account and a managed account that is the same login", () => {
     const same = account({ id: "same", label: "Same login", identityKey: claudeIdentity });
     expect(discoverAccounts(registry(system, same), global)).toEqual([]);
+  });
+  it.each(["claude", "codex"] as const)("reports the %s system account while its launcher owns the provider", (provider) => {
+    const current = account({ id: `system-${provider}`, source: "system", provider });
+    const state = registry(current);
+    state.integration = { enabled: true, error: null, providers: [provider] };
+    expect(discoverAccounts(state, global).map(a => a.input)).toEqual([{ accountId: current.id }]);
+    state.integration.enabled = false;
+    expect(discoverAccounts(state, global)).toEqual([]);
+  });
+  it("prefers a managed name for the system login and keeps other accounts while integrated", () => {
+    const same = account({ id: "personal", label: "Personal", identityKey: claudeIdentity });
+    const duplicate = account({ ...same, id: "copy" });
+    const work = account({ id: "work", identityKey: otherClaudeIdentity });
+    const state = registry(system, same, duplicate, work);
+    state.integration = { enabled: true, error: null, providers: ["claude"] };
+    expect(discoverAccounts(state, global)).toEqual([
+      { key: usageKey("claude", claudeIdentity), label: "Personal", harness: "Claude Code", input: { accountId: "personal" } },
+      { key: usageKey("claude", otherClaudeIdentity), label: "work", harness: "Claude Code", input: { accountId: "work" } },
+    ]);
+  });
+  it("leaves unowned providers to Paseo even when another provider is integrated", () => {
+    const current = account({ id: "system-codex", source: "system", provider: "codex", identityKey: codexIdentity });
+    const same = account({ id: "personal", provider: "codex", identityKey: codexIdentity });
+    const state = registry(system, current, same);
+    state.integration = { enabled: true, error: null, providers: ["claude"] };
+    expect(discoverAccounts(state, global).map(a => a.input)).toEqual([{ accountId: system.id }]);
+  });
+  it("does not report unverified or mid-login system accounts while integrated", () => {
+    for (const overrides of [{ authStatus: "needs_auth" as const }, { loginToken: "pending" }, { identityKey: null }]) {
+      const state = registry(account({ ...system, ...overrides }));
+      state.integration.enabled = true;
+      expect(discoverAccounts(state, global)).toEqual([]);
+    }
+  });
+  it("falls back to the system login when its saved copy cannot be reported", () => {
+    for (const overrides of [{ authStatus: "needs_auth" as const }, { loginToken: "pending" }, { identityKey: null }]) {
+      const same = account({ id: "personal", identityKey: claudeIdentity, ...overrides });
+      const state = registry(system, same);
+      state.integration = { enabled: true, error: null, providers: ["claude"] };
+      expect(discoverAccounts(state, global).map(a => a.input)).toEqual([{ accountId: system.id }]);
+    }
   });
   it("compares identities only within a provider", () => {
     const codexSystem = account({ id: "system-codex", provider: "codex", source: "system", identityKey: codexIdentity });
@@ -285,6 +326,25 @@ describe("registerPaseoUsage", () => {
     const failed = register([{ ...snapshot({ accountId: "gw" }), status: "unavailable", error: "Sign in to the dashboard in the shared browser." }]);
     expect(await failed.source?.fetch({ accountId: "gw", unlisted: true })).toEqual({ status: "error", error: "Sign in to the dashboard in the shared browser." });
   });
+  it("publishes the current login with pinnable cached limits and follows integration changes", async () => {
+    const current = account({ id: "system-codex", source: "system", provider: "codex", identityKey: codexIdentity });
+    const personal = account({ id: "personal", label: "Personal", provider: "codex", identityKey: codexIdentity });
+    const work = account({ id: "work", provider: "codex", identityKey: "work-codex-account" });
+    const state = registry(current, personal, work);
+    state.integration = { enabled: true, error: null, providers: ["codex"] };
+    const { source, fake } = register([snapshot({ accountId: "personal", provider: "codex", windows: [weekly] })]);
+    fake.store.read.mockImplementation(async () => state);
+    const accounts = await source!.discover({ kind: "global" });
+    expect(accounts.map(a => a.label)).toEqual(["Personal", "work"]);
+    expect(await source!.fetch(accounts[0]!.input)).toMatchObject({
+      status: "available", windows: [{ id: "weekly", summary: true, usedPct: 12.5 }],
+    });
+    expect(await source!.discover({ kind: "session", provider: "codex", env: {} })).toEqual([]);
+    state.integration.enabled = false;
+    expect((await source!.discover({ kind: "global" })).map(a => a.label)).toEqual(["work"]);
+    // One read of the cached snapshots for `fetch`, and one for the session scope, which looks for a gateway that lists the session.
+    expect(fake.usage.list).toHaveBeenCalledTimes(2);
+  });
   it("reports the account's cached snapshot without asking the provider", async () => {
     const { source, fake } = register([snapshot({ accountId: "other", plan: "pro" }), snapshot({ accountId: "work" })]);
     expect(await source?.fetch({ accountId: "work" })).toMatchObject({ status: "available", planLabel: "max" });
@@ -316,6 +376,24 @@ describe("gateways in the Usage view", () => {
       { key: hashAccountKey("gateway:gw"), label: "BDDev", harness: "Claude Code", input: { accountId: "gw" } }]);
     expect(discoverAccounts(registry(gateway()), { kind: "global" })).toEqual([]);
     expect(discoverAccounts(registry(gateway({ usage })), UsageScopeSchema.parse({ kind: "session", provider: "claude", model: "opus", env: {} }))).toEqual([]);
+  });
+  it("keeps gateways and linked profiles listed while the plugin's launcher owns the provider", () => {
+    const system = account({ id: "system-claude", source: "system", label: "Current CLI · Claude" });
+    const linked = account({ id: "linked", label: "Team profile", source: "linked" });
+    const state = registry(system, linked, gateway({ usage }));
+    state.integration = { enabled: true, error: null, providers: ["claude"] };
+    // The linked profile is the same login as the host's, so its name is the one shown.
+    expect(discoverAccounts(state, { kind: "global" })).toEqual([
+      { key: usageKey("claude", claudeIdentity), label: "Team profile", harness: "Claude Code", input: { accountId: "linked" } },
+      { key: hashAccountKey("gateway:gw"), label: "BDDev", harness: "Claude Code", input: { accountId: "gw" } }]);
+    // A host on a gateway has no login to report: it is listed as the gateway it is, and only with a usage reader.
+    const host = (usageOf?: StoredAccount["usage"]) => {
+      const onGateway = registry(account({ id: "system-claude", source: "system", label: "Current CLI · Claude", baseUrl: "https://gw.example", identityKey: null, usage: usageOf }));
+      onGateway.integration = { enabled: true, error: null, providers: ["claude"] };
+      return discoverAccounts(onGateway, { kind: "global" });
+    };
+    expect(host(usage)).toEqual([{ key: hashAccountKey("gateway:system-claude"), label: "Current CLI · Claude", harness: "Claude Code", input: { accountId: "system-claude" } }]);
+    expect(host()).toEqual([]);
   });
   describe("a session the gateway's dashboard lists", () => {
     const session = (sessionId?: string, provider = "claude") => ({ kind: "session" as const, provider, env: {}, ...(sessionId ? { sessionId } : {}) });
@@ -355,7 +433,7 @@ describe("gateways in the Usage view", () => {
       expect(discoverAccounts(bound(dashboard), scope("ee702cc2-1111-4222-8333-444455556666"), [listed])).toMatchObject([{ label: "two@example.com" }]);
       expect(discoverAccounts(bound(dashboard), scope(undefined, "agent-2"), [listed])).toEqual([]);
       // An agent with no binding runs on the host's login, which may itself be a gateway.
-      const host = { accounts: [account({ id: "gw", source: "system", baseUrl: "https://gw.example", usage: dashboard })], bindings: [] };
+      const host = { ...registry(account({ id: "gw", source: "system", baseUrl: "https://gw.example", usage: dashboard })), bindings: [] };
       expect(discoverAccounts(host, scope(undefined, "agent-2"), [listed])).toEqual(unlisted);
       expect(discoverAccounts(host, session(), [listed])).toEqual([]);
       expect(discoverAccounts(bound({ ...dashboard, sessions: undefined }), scope(), [listed])).toEqual([]);
@@ -387,7 +465,8 @@ describe("gateways in the Usage view", () => {
     expect(usageReport(snapshot({ status: "unavailable", balances: [], error: "The gateway refused the token (401)." }))).toEqual({ status: "error", error: "The gateway refused the token (401)." });
     expect(usageReport(snapshot({ status: "stale", error: "The usage file is older than 30 minutes." }))).toMatchObject({ status: "available", balances: [{ remaining: 412 }] });
   });
-  it("keeps the wording for a subscription with no data", () => {
-    expect(usageReport({ ...snapshot({ status: "unavailable", error: "The limits service is temporarily unavailable." }), balances: undefined })).toEqual({ status: "error", error: "No usage data from the provider yet." });
+  it("passes a subscription's reason on too, and keeps the wording when it has none", () => {
+    expect(usageReport({ ...snapshot({ status: "unavailable", error: "The limits service is temporarily unavailable." }), balances: undefined })).toEqual({ status: "error", error: "The limits service is temporarily unavailable." });
+    expect(usageReport({ ...snapshot({ status: "unavailable" }), balances: undefined })).toEqual({ status: "error", error: "No usage data from the provider yet." });
   });
 });

@@ -70,17 +70,22 @@ function disableIntegration(state: Registry, error: string): void {
   for (const binding of state.bindings) {
     const awaitingReceipt = binding.launchToken !== null && binding.currentAccountId === null;
     binding.launchToken = null;
-    if (binding.status === "switching" || awaitingReceipt) {
+    if (binding.status === "switching" || (awaitingReceipt && binding.status !== "error")) {
       binding.currentAccountId = null; binding.status = "error"; binding.error = error;
     }
   }
 }
 
+async function readProviderConfig(paseo: PaseoApi) {
+  try { return (await paseo.config.get()).config; }
+  catch { throw new Error("Could not read Paseo provider configuration. Retry once the host is ready."); }
+}
+
 export async function reconcileIntegration(paseo: PaseoApi, store: AccountStore): Promise<void> {
   const registry = await store.read();
+  const config = await readProviderConfig(paseo);
   let ownership: Provider[];
   try {
-    const { config } = await paseo.config.get();
     for (const provider of providers) {
       // A provider without a CLI never launches, so its settings cannot affect the other.
       if (!registry.available[provider]) continue;
@@ -103,15 +108,16 @@ export async function reconcileIntegration(paseo: PaseoApi, store: AccountStore)
 }
 
 async function discoverCommands(paseo: PaseoApi, store: AccountStore) {
-  try { return await discoverRuntime(paseo, store); }
+  const config = await readProviderConfig(paseo);
+  try { return await discoverRuntime(config, store); }
   catch (error) {
     await store.change(state => { disableIntegration(state, "Could not verify provider commands or authentication. Check the integration settings."); });
     throw error;
   }
 }
 
-async function discoverRuntime(paseo: PaseoApi, store: AccountStore) {
-  const { config } = await paseo.config.get(); const registry = await store.read();
+async function discoverRuntime(config: Awaited<ReturnType<typeof readProviderConfig>>, store: AccountStore) {
+  const registry = await store.read();
   // The shared bundle counts as a launcher too: `node bin/launcher.js codex` saved as the original command would recurse.
   const wrappers = [...providers.map(provider => launcherPath(store.root, provider)), launcherScriptPath(store.root)];
   const commands = { ...registry.commands }, originals = { ...registry.originalCommands }, sourceHomes = { ...registry.sourceHomes };
@@ -164,14 +170,24 @@ async function discoverRuntime(paseo: PaseoApi, store: AccountStore) {
   return config;
 }
 
-export async function installIntegration(paseo: PaseoApi, store: AccountStore): Promise<void> {
+export async function installIntegration(
+  paseo: PaseoApi, store: AccountStore, prepare?: (integrated: readonly Provider[]) => Promise<void>,
+): Promise<void> {
   const config = await discoverCommands(paseo, store), { available } = await store.read();
   // A provider without a CLI keeps its Paseo command. One whose launcher is already installed stays owned.
   const integrated = providers.filter(provider => available[provider] || owned(commandArray(config.providers[provider]?.command), launcherPath(store.root, provider)));
+  await prepare?.(integrated);
   try {
     await paseo.config.patch({ providers: Object.fromEntries(integrated.map(provider => [provider, { ...config.providers[provider], command: [launcherPath(store.root, provider)] }])) });
-    await store.change(state => { state.integration = { enabled: true, error: null, providers: integrated }; });
-  } catch { throw new Error("Paseo did not apply provider integration. Check the configuration and try again."); }
+  } catch {
+    // Paseo can apply a patch and start using the launchers before its response reaches us.
+    const current = await paseo.config.get().then(result => result.config, () => undefined);
+    const ownership = current && providers.filter(provider => owned(commandArray(current.providers[provider]?.command), launcherPath(store.root, provider)));
+    if (!ownership || !sameProviders(ownership, integrated)) {
+      throw new Error("Could not confirm Paseo provider integration. Check the configuration and try again.");
+    }
+  }
+  await store.change(state => { state.integration = { enabled: true, error: null, providers: integrated }; });
 }
 
 export async function restoreIntegration(paseo: PaseoApi, store: AccountStore): Promise<void> {

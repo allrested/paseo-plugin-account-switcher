@@ -4,14 +4,14 @@ import { z } from "zod";
 import { cliName, isGateway, type Provider, type UsageSnapshot, type UsageWindow } from "../shared/contracts";
 import type { Registry } from "./store";
 
-// Paseo's Usage view lists every source's accounts side by side. This source adds the managed accounts, from the limits the plugin already collects.
+// Paseo's Usage view lists every source's accounts side by side. Use the limits the plugin already collects.
 const SOURCE_ID = "account-switcher";
 const KEY_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 // A store locator for `fetch`, never a credential.
 // `owner` narrows a gateway's reading to one of the accounts its dashboard shows: the one a session ran on.
 // `unlisted` is a session on a gateway whose dashboard does not list it yet, so its account is not known.
 const InputSchema = z.object({ accountId: z.string().min(1), owner: z.string().min(1).optional(), unlisted: z.literal(true).optional() });
-type Listed = Pick<Registry, "accounts"> & Partial<Pick<Registry, "bindings">>;
+type Listed = Pick<Registry, "accounts" | "integration"> & Partial<Pick<Registry, "bindings">>;
 const UNLISTED = "The gateway's dashboard has not listed this session yet. Its account shows after the next read, once the session has made a request.";
 
 /** The part of AccountController this source reads; the controller satisfies it. */
@@ -32,23 +32,27 @@ export function usageKey(provider: Provider, identityKey: string): string {
 }
 
 /**
- * Managed accounts for the Usage view's global list. The system account is left to Paseo's built-in source, and so is any managed account signed in as that same login.
+ * Paseo suppresses local account discovery for wrapper commands. While this plugin owns a provider's
+ * launcher, report its system login too; otherwise leave that login to Paseo's built-in source.
  * The session scope is also left to the built-in source: the account profile in an agent's environment (see session-env.ts) already points it at the right login.
  * The one exception is a session a gateway's dashboard lists: it gets the account the gateway ran it on, which no login on this host can tell.
  */
 export function discoverAccounts(registry: Listed, scope: UsageScope, snapshots: UsageSnapshot[] = []): UsageAccount[] {
   if (scope.kind !== "global") return sessionAccount(registry, scope, snapshots);
+  const integrated = (provider: Provider) => registry.integration.enabled && registry.integration.providers.includes(provider);
   const systemIdentity = (provider: Provider) => registry.accounts.find(a => a.source === "system" && a.provider === provider)?.identityKey ?? null;
   const found = new Map<string, UsageAccount>();
-  for (const account of registry.accounts) {
+  // Prefer a saved account's user-chosen name; the system entry is the fallback for the same identity.
+  const accounts = [...registry.accounts.filter(a => a.source !== "system"), ...registry.accounts.filter(a => a.source === "system")];
+  for (const account of accounts) {
     // A gateway has no login to compare. It is listed once it has a usage reader, under a hash of its own id.
     if (isGateway(account)) {
       if (account.usage) found.set(`gateway:${account.id}`, { key: hashAccountKey(`gateway:${account.id}`), label: account.label, harness: cliName[account.provider], input: { accountId: account.id } });
       continue;
     }
     // `loginToken` marks a sign-in still in progress. An `error` status is a failed check, so the last limits stay worth showing.
-    if ((account.source !== "managed" && account.source !== "linked") || account.authStatus === "needs_auth" || account.loginToken || !account.identityKey) continue;
-    if (account.identityKey === systemIdentity(account.provider)) continue;
+    if (account.authStatus === "needs_auth" || account.loginToken || !account.identityKey) continue;
+    if (!integrated(account.provider) && (account.source === "system" || account.identityKey === systemIdentity(account.provider))) continue;
     const key = usageKey(account.provider, account.identityKey);
     // Two accounts signed in as one login are one account to Paseo, which wants unique keys.
     if (found.has(key)) continue;
@@ -151,9 +155,7 @@ export function usageReport(snapshot: UsageSnapshot | undefined, owner?: string)
     return usageReport(owned);
   }
   if (snapshot?.status === "needs_auth") return { status: "error", error: "Needs sign-in in Account Switcher." };
-  // Only a gateway's snapshot carries `balances`, and its error is already a reason written for the user.
-  if (snapshot?.status === "unavailable" && snapshot.balances && snapshot.error) return { status: "error", error: snapshot.error };
-  if (!snapshot || snapshot.status === "unavailable") return { status: "error", error: "No usage data from the provider yet." };
+  if (!snapshot || snapshot.status === "unavailable") return { status: "error", error: snapshot?.error ?? "No usage data from the provider yet." };
   // A stale snapshot keeps the last good reading; the plugin's own view marks it, Paseo's has no place for that.
   // A window with neither a percentage nor a detail is a limit the provider names without data (Claude lists several);
   // Paseo's own sources leave those out, and a row of empty meters would only be noise.
