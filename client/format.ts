@@ -62,14 +62,14 @@ export function usageSummary(snapshot: UsageSnapshot | undefined, now = Date.now
 }
 
 export function currentAccount(state: AccountState, agentId: string, provider: Provider): Account | undefined {
-  const binding = state.bindings.find((item) => item.agentId === agentId);
+  const binding = state.bindings.find((item) => item.agentId === agentId && item.provider === provider);
   if (binding && binding.currentAccountId === null) return undefined;
   const id = binding ? binding.currentAccountId : `system-${provider}`;
   return state.accounts.find((account) => account.id === id);
 }
 
 export function currentAccountName(state: AccountState, agentId: string, provider: Provider): string {
-  const binding = state.bindings.find((item) => item.agentId === agentId);
+  const binding = state.bindings.find((item) => item.agentId === agentId && item.provider === provider);
   if (binding && binding.currentAccountId === null) return "Account not confirmed";
   return currentAccount(state, agentId, provider)?.label ?? "Account unknown";
 }
@@ -77,9 +77,10 @@ export function currentAccountName(state: AccountState, agentId: string, provide
 export function idleForSwitch(agent: {
   status: string;
   activeTurn?: unknown;
+  archivedAt?: string | null;
   pendingPermissions: readonly unknown[];
 } | null | undefined): boolean {
-  return Boolean(agent && agent.status === "idle" && !agent.activeTurn && agent.pendingPermissions.length === 0);
+  return Boolean(agent && (agent.status === "idle" || agent.status === "error") && !agent.archivedAt && !agent.activeTurn && agent.pendingPermissions.length === 0);
 }
 
 /** The model an agent runs, from its snapshot: running, then configured, then the `provider/model` suffix. */

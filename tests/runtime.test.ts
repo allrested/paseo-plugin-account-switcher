@@ -241,6 +241,19 @@ describe("auth and config integration", () => {
     expect(config.providers.codex.command).toEqual(["user-replacement"]); expect(config.providers.other.command).toEqual(["other"]);
   });
 
+  it("accepts a lost patch response when Paseo confirms the expected launcher commands", async () => {
+    const { root, store, cli } = await fixture();
+    let config = { providers: { claude: { command: [process.execPath, cli] }, codex: { command: [process.execPath, cli] } } };
+    const patch = vi.fn(async (change) => {
+      config = { providers: { ...config.providers, ...change.providers } };
+      throw new Error("Configuration saved, response lost");
+    });
+    const paseo = { config: { get: async () => ({ config }), patch } } as unknown as PaseoApi;
+    await installIntegration(paseo, store);
+    expect(config.providers.codex.command).toEqual([launcherPath(root, "codex")]);
+    expect((await store.read()).integration).toMatchObject({ enabled: true, providers: ["claude", "codex"] });
+  });
+
   it("opens login in a safe Paseo workspace with argv arrays", async () => {
     const { root, store } = await fixture(); const account = await store.add("codex", "Account");
     await mkdir(account.home, { recursive: true });
@@ -422,12 +435,21 @@ describe("auth and config integration", () => {
     expect(patch).not.toHaveBeenCalled();
   });
 
-  it("fails closed on unavailable live config without exposing raw errors", async () => {
-    const { store } = await fixture(); await store.change(state => { state.integration.enabled = true; });
-    const paseo = { config: { get: async () => { throw new Error("fixture-private-config-value"); } } } as unknown as PaseoApi;
-    await expect(reconcileIntegration(paseo, store)).rejects.toThrow("Could not verify Paseo provider commands");
-    const registry = await store.read();
-    expect(registry.integration.enabled).toBe(false); expect(JSON.stringify(registry)).not.toContain("fixture-private-config-value");
+  it("blocks the current operation on a config read failure and resumes when the host recovers", async () => {
+    const { store, cli } = await fixture();
+    let config = { providers: { claude: { command: [process.execPath, cli] }, codex: { command: [process.execPath, cli] } } };
+    const get = vi.fn(async () => ({ config }));
+    const paseo = { config: { get, patch: async (patch: typeof config) => { config = patch; } } } as unknown as PaseoApi;
+    await installIntegration(paseo, store);
+    const before = await store.read();
+    get.mockRejectedValueOnce(new Error("fixture-private-config-value"));
+    await expect(reconcileIntegration(paseo, store)).rejects.toThrow("Could not read Paseo provider configuration");
+    get.mockRejectedValueOnce(new Error("fixture-private-config-value"));
+    await expect(prepareRuntime(paseo, store)).rejects.toThrow("Could not read Paseo provider configuration");
+    expect(await store.read()).toEqual(before);
+    await prepareRuntime(paseo, store);
+    await reconcileIntegration(paseo, store);
+    expect((await store.read()).integration).toEqual(before.integration);
   });
 
   it.each([

@@ -38,7 +38,7 @@ export function accountFrom(registry: Registry, id: string): StoredAccount {
 /** The account an agent runs on as the registry records it: its binding's confirmed account, or for an agent without a
  * binding its provider's Current CLI account. Null while a binding's account is unconfirmed. */
 export function boundAccount(registry: Registry, agentId: string, provider: Provider): string | null {
- const bound = registry.bindings.find(b => b.agentId === agentId);
+ const bound = registry.bindings.find(b => b.agentId === agentId && b.provider === provider);
  return bound ? bound.currentAccountId : registry.accounts.find(a => a.source === "system" && a.provider === provider)?.id ?? null;
 }
 export class AccountStore {
@@ -88,8 +88,14 @@ export class AccountStore {
          binding && (binding.status !== "ready" || binding.pendingAccountId || binding.launchToken))) {
        throw new Error("The agent's account or selection changed.");
      }
-     if(!binding){binding={agentId,provider,currentAccountId:`system-${provider}`,pendingAccountId:null,status:"ready",error:null,launchAccountId:`system-${provider}`,launchToken:null,registrationObserved:true};state.bindings.push(binding);}
-     if(binding.status==="switching")throw new Error("An account switch is already in progress.");
+     if(binding?.status==="switching")throw new Error("An account switch is already in progress.");
+     // Paseo 0.19 can retain the same agent ID while changing the provider. The new
+     // launch uses the system CLI if the only binding belongs to the previous provider.
+     if(!binding||binding.provider!==provider){
+       if(binding)state.bindings=state.bindings.filter(item=>item!==binding);
+       binding={agentId,provider,currentAccountId:`system-${provider}`,pendingAccountId:null,status:"ready",error:null,launchAccountId:`system-${provider}`,launchToken:null,registrationObserved:true};
+       state.bindings.push(binding);
+     }
      binding.pendingAccountId=accountId===binding.currentAccountId?null:accountId;binding.error=null;binding.status="ready";binding.launchToken=null;binding.registrationObserved=true;return binding;
    });
  }
