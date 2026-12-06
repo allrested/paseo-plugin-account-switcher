@@ -34,8 +34,8 @@ export function usageKey(provider: Provider, identityKey: string): string {
 /**
  * Paseo suppresses local account discovery for wrapper commands. While this plugin owns a provider's
  * launcher, report its system login too; otherwise leave that login to Paseo's built-in source.
- * The session scope is also left to the built-in source: the account profile in an agent's environment (see session-env.ts) already points it at the right login.
- * The one exception is a session a gateway's dashboard lists: it gets the account the gateway ran it on, which no login on this host can tell.
+ * For the same reason a session that runs through the launcher gets its account from here; any other session is left to the built-in source.
+ * A session a gateway's dashboard lists gets the account the gateway ran it on, which no login on this host can tell.
  */
 export function discoverAccounts(registry: Listed, scope: UsageScope, snapshots: UsageSnapshot[] = []): UsageAccount[] {
   if (scope.kind !== "global") return sessionAccount(registry, scope, snapshots);
@@ -59,6 +59,16 @@ export function discoverAccounts(registry: Listed, scope: UsageScope, snapshots:
     found.set(key, { key, label: account.label, harness: cliName[account.provider], input: { accountId: account.id } });
   }
   return [...found.values()];
+}
+
+/**
+ * The account a session runs on while this plugin's launcher owns its provider. Paseo's built-in source reads no login for a
+ * wrapper command, so without this the session shows no account. It is the same entry the global list shows for that login.
+ */
+function launchedAccount(registry: Listed, account: Listed["accounts"][number]): UsageAccount[] {
+  if (!registry.integration.enabled || !registry.integration.providers.includes(account.provider) || !account.identityKey) return [];
+  const key = usageKey(account.provider, account.identityKey);
+  return discoverAccounts(registry, { kind: "global" }).filter(found => found.key === key);
 }
 
 type SessionScope = Extract<UsageScope, { kind: "session" }> & { sessionId?: string };
@@ -96,7 +106,8 @@ function sessionAccount(registry: Listed, scope: SessionScope, snapshots: UsageS
   const accountId = binding?.launchAccountId ?? binding?.currentAccountId;
   // An agent the plugin never bound runs on the host's own login.
   const account = registry.accounts.find(candidate => candidate.provider === scope.provider && (accountId ? candidate.id === accountId : Boolean(agentId) && candidate.source === "system"));
-  if (!account || !isGateway(account) || account.usage?.kind !== "dashboard" || !account.usage.sessions) return [];
+  if (account && !isGateway(account)) return launchedAccount(registry, account);
+  if (!account || account.usage?.kind !== "dashboard" || !account.usage.sessions) return [];
   return [{ key: hashAccountKey(`gateway:${account.id}:unlisted`), label: "Account not confirmed", harness: cliName[account.provider], input: { accountId: account.id, unlisted: true } }];
 }
 
