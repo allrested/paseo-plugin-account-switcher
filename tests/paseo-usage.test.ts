@@ -128,6 +128,29 @@ describe("discoverAccounts", () => {
     const work = account({ id: "work", identityKey: otherClaudeIdentity });
     expect(discoverAccounts(registry(system, work), { kind: "session", provider: "claude", env: { CLAUDE_CONFIG_DIR: "/profiles/work" } })).toEqual([]);
   });
+  describe("a session that runs through the plugin's launcher", () => {
+    const current = account({ id: "system-codex", source: "system", provider: "codex", label: "Current CLI · Codex", identityKey: codexIdentity });
+    const team = account({ id: "team", provider: "codex", label: "Team", identityKey: "team-codex-account" });
+    const session = (agentId = "agent-1") => ({ kind: "session" as const, provider: "codex", env: { PASEO_AGENT_ID: agentId } });
+    const launched = (bindings: object[] = [], enabled = true) => ({ ...registry(current, team), integration: { enabled, error: null, providers: ["codex"] } as Registry["integration"], bindings: bindings as never });
+
+    it("reports the host's login for an agent the plugin never bound", () => {
+      expect(discoverAccounts(launched(), session())).toEqual([
+        { key: codexIdentity, label: "Current CLI · Codex", harness: "Codex", input: { accountId: "system-codex" } }]);
+    });
+    it("reports the account the agent is bound to, preferring the one it is launching on", () => {
+      const bound = [{ agentId: "agent-1", provider: "codex", currentAccountId: "system-codex", launchAccountId: "team" }];
+      expect(discoverAccounts(launched(bound), session())).toEqual([
+        { key: "team-codex-account", label: "Team", harness: "Codex", input: { accountId: "team" } }]);
+      expect(discoverAccounts(launched(bound), session("agent-2"))).toMatchObject([{ input: { accountId: "system-codex" } }]);
+    });
+    it("leaves the session to Paseo when the launcher does not own the provider, or the login cannot be reported", () => {
+      expect(discoverAccounts(launched([], false), session())).toEqual([]);
+      const signedOut = { ...launched(), accounts: [account({ ...current, authStatus: "needs_auth", identityKey: null })] };
+      expect(discoverAccounts(signedOut, session())).toEqual([]);
+      expect(discoverAccounts(launched(), { kind: "session", provider: "codex", env: {} })).toEqual([]);
+    });
+  });
 });
 
 // Windows as the collectors write them (tests/usage-parsers.test.ts).
