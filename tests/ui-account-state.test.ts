@@ -27,6 +27,11 @@ describe("account recovery guidance", () => {
 });
 
 describe("removal confirmation", () => {
+  it("blocks removal on holders, including a launching one", () => {
+    const blockers = accountRemovalBlockers(account, state, [{ agentId: "a", title: "Stand-up notes", role: "launching", state: "idle" }]);
+    expect(blockers).toContain("These agents still use this account:");
+    expect(accountRemovalBlockers(account, state, [])).toEqual([]);
+  });
   it("allows an unused managed account to be removed", () => {
     expect(accountRemovalBlockers(account, state)).toEqual([]);
   });

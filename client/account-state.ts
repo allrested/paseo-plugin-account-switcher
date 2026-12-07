@@ -1,4 +1,4 @@
-import type { Account, AccountState } from "../shared/contracts";
+import type { Account, AccountState, Holder } from "../shared/contracts";
 import type { Tone } from "./format";
 
 /** A negative CLI probe is not evidence that a browser sign-in is still open. */
@@ -18,13 +18,22 @@ export function visibleSignInFeedback(account: Account, notice: ReturnType<typeo
   return notice ?? (account.authStatus === "ready" ? null : signInFeedback(account));
 }
 
-export function accountRemovalBlockers(account: Account, state: AccountState): string[] {
+/** `holders`, once fetched, also covers launches the client's bindings do not show. */
+export function accountRemovalBlockers(account: Account, state: AccountState, holders?: Holder[] | null): string[] {
   const blockers: string[] = [];
   if (account.source === "system") blockers.push("This is the host’s CLI sign-in. Manage it in the CLI; it cannot be removed here.");
   if (account.login) blockers.push("Finish or cancel sign-in first.");
   if (state.defaults[account.provider] === account.id) blockers.push("Clear this account’s default first.");
-  if (state.bindings.some(binding => binding.currentAccountId === account.id || binding.pendingAccountId === account.id)) {
+  if (holders) {
+    if (holders.length) blockers.push("These agents still use this account:");
+  } else if (state.bindings.some(binding => binding.currentAccountId === account.id || binding.pendingAccountId === account.id)) {
     blockers.push("Switch agents to another account and clear pending selections first. Include archived agents you may resume.");
   }
   return blockers;
+}
+
+const roleTag: Record<Holder["role"], string> = { current: "running on it", pending: "selected next", launching: "switching" };
+const stateTag: Partial<Record<Holder["state"], string>> = { archived: "archived", busy: "busy", missing: "not found" };
+export function holderTag(holder: Holder): string {
+  return [roleTag[holder.role], stateTag[holder.state]].filter(Boolean).join(" · ");
 }

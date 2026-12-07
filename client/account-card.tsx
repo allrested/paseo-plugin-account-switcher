@@ -3,10 +3,10 @@ import { Modal } from "@getpaseo/plugin/client/react-native";
 import { SettingsAction, SettingsCard, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
-import { isGateway, isHostGateway, cancelLogin, checkLogin, refreshUsage, rotateGateway, removeAccount, renameAccount, setDefaultAccount, startLogin,
-  type Account, type AccountState, type LoginSession, type UsageSnapshot } from "../shared/contracts";
+import { isGateway, isHostGateway, cancelLogin, checkLogin, refreshUsage, rotateGateway, removeAccount, renameAccount, setDefaultAccount, startLogin, accountHolders, releaseAccount,
+  type Account, type AccountState, type Holder, type LoginSession, type ReleaseResult, type UsageSnapshot } from "../shared/contracts";
 import type { AccountsProps } from "./accounts";
-import { accountRemovalBlockers, signInFeedback, visibleSignInFeedback } from "./account-state";
+import { accountRemovalBlockers, holderTag, signInFeedback, visibleSignInFeedback } from "./account-state";
 import { body, Button, Field, heading, muted, Notice, QuotaSummary, row, StatusDot, toneColor } from "./components";
 import { useAction } from "./data";
 import { accountStatus, errorMessage } from "./format";
@@ -31,6 +31,10 @@ export function AccountCard({ account, state, snapshot, checksOff, now, theme, l
   const [panel, setPanel] = useState<"none" | "manage" | "rename" | "remove" | "rotate" | "usage">("none");
   const [label, setLabel] = useState(account.label);
   const [notice, setNotice] = useState<ReturnType<typeof signInFeedback> | null>(null);
+  const fetchHolders = useRpc(accountHolders);
+  const release = useRpc(releaseAccount);
+  const [holders, setHolders] = useState<Holder[] | null>(null);
+  const [released, setReleased] = useState<ReleaseResult[]>([]);
   useEffect(() => setNotice(null), [account.authStatus]);
   const isDefault = state.defaults[account.provider] === account.id;
   const inUse = state.bindings.filter(binding => binding.currentAccountId === account.id).length;
@@ -40,7 +44,13 @@ export function AccountCard({ account, state, snapshot, checksOff, now, theme, l
   const status = accountStatus(account, snapshot);
   const busy = action.isPending;
   const needsLogin = managed && !loginSession && (account.authStatus === "needs_auth" || snapshot?.status === "needs_auth");
-  const blockers = accountRemovalBlockers(account, state);
+  const blockers = accountRemovalBlockers(account, state, holders);
+  // Without the list the dialog falls back to the bindings it already has.
+  const loadHolders = () => fetchHolders({ accountId: account.id }).then(setHolders, () => setHolders(null));
+  const openRemove = () => { setNotice(null); setReleased([]); setHolders(null); setPanel("remove"); void loadHolders(); };
+  const defaultId = state.defaults[account.provider];
+  const moveTarget = defaultId && defaultId !== account.id ? state.accounts.find(item => item.id === defaultId) : undefined;
+  const moveAll = () => action.run(async () => { setReleased(await release({ accountId: account.id })); await loadHolders(); });
   const beginLogin = (mode?: LoginMode) => action.run(async () => {
     setNotice(null);
     const result = await login({ accountId: account.id, ...(mode ? { mode } : {}) });
@@ -77,7 +87,7 @@ export function AccountCard({ account, state, snapshot, checksOff, now, theme, l
       </View>
       <View style={{ ...row, gap: 4 }}>
         <Button theme={theme} variant="ghost" onPress={() => { setNotice(null); setPanel("manage"); }} label={`Manage ${account.label}`}>Manage</Button>
-        {account.source !== "system" ? <Button theme={theme} variant="danger" disabled={busy} onPress={() => { setNotice(null); setPanel("remove"); }} label={`Remove ${account.label}`}>Remove</Button> : null}
+        {account.source !== "system" ? <Button theme={theme} variant="danger" disabled={busy} onPress={openRemove} label={`Remove ${account.label}`}>Remove</Button> : null}
       </View>
     </View>
     {loginSession ? <View style={{ gap: 6 }}>
@@ -109,7 +119,7 @@ export function AccountCard({ account, state, snapshot, checksOff, now, theme, l
           {managed && !loginSession && !needsLogin ? <View style={{ gap: 6 }}><Text style={muted(theme)}>Sign in again</Text><View style={row}>{loginButtons()}</View></View> : null}
           {isHostGateway(account) ? <Text style={muted(theme)}>This host’s Claude settings send it to {account.baseUrl}. Other accounts do not inherit those gateway settings.</Text>
             : !managed ? <Text style={muted(theme)}>Uses this host’s CLI sign-in. Manage it in the CLI; it cannot be removed here.</Text> : null}
-          {account.source !== "system" ? <Button theme={theme} variant="danger" disabled={busy} onPress={() => { setNotice(null); setPanel("remove"); }}>Remove account</Button> : null}
+          {account.source !== "system" ? <Button theme={theme} variant="danger" disabled={busy} onPress={openRemove}>Remove account</Button> : null}
         </> : panel === "rotate" ? <View style={{ gap: 8 }}>
           <Text style={body(theme)}>New launches to {account.baseUrl} will use the replacement token.</Text>
           <Field theme={theme} secureTextEntry autoCorrect={false} autoCapitalize="none" placeholder="New API token" accessibilityLabel="New gateway API token" value={newToken} onChangeText={setNewToken} />
@@ -123,6 +133,11 @@ export function AccountCard({ account, state, snapshot, checksOff, now, theme, l
         </View> : <>
           <Text style={body(theme)}>{account.source === "linked" ? "Unlink this profile from Paseo? Its files and sign-in stay on the host." : account.source === "gateway" ? "Remove this gateway and its stored API token from the daemon?" : "This removes the saved sign-in from Paseo. You can add the account again later."}</Text>
           {blockers.map(message => <Notice key={message} theme={theme} tone="warning">{message}</Notice>)}
+          {holders?.length ? <View style={{ gap: 4 }}>{holders.map(holder => <Text key={holder.agentId} selectable style={body(theme)}>
+            {holder.title ?? "Untitled agent"} <Text style={muted(theme)}>{`· ${holderTag(holder)}`}</Text></Text>)}</View> : null}
+          {holders?.length && moveTarget ? <Button theme={theme} disabled={busy} onPress={moveAll}>{`Move to ${moveTarget.label}`}</Button> : null}
+          {released.filter(result => result.outcome === "skipped").map(result =>
+            <Notice key={result.agentId} theme={theme} tone="warning">{`${result.title ?? "Untitled agent"}: ${result.detail}`}</Notice>)}
           {isDefault ? <Button theme={theme} disabled={busy} onPress={() => changeDefault(false)}>Clear default</Button> : null}
           <View style={row}>
             <Button theme={theme} variant="danger" disabled={busy || blockers.length > 0} onPress={() => action.run(() => remove({ accountId: account.id }))}>{busy ? "Removing…" : "Remove account"}</Button>
