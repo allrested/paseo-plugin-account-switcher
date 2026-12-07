@@ -3,7 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AccountStore, type StoredBinding } from "../server/store";
-import { SwitchRefusal } from "../server/switching";
+import { SwitchRefusal, SwitchService } from "../server/switching";
+import { atomicWrite } from "../server/files";
 import { listHolders, releaseHolders, type HolderDeps } from "../server/holders";
 
 const roots:string[]=[];
@@ -37,14 +38,15 @@ describe("holders of an account",()=>{
   ]);
  });
 
- it("moves idle agents, clears pendings, drops archived bindings",async()=>{
+ it("moves idle agents, clears pendings, binds archived agents to the default",async()=>{
   const f=await fixture({"a-idle":{title:"Idle",busy:false,archived:false},"a-pend":{title:"Pend",busy:false,archived:false},"a-arch":{title:"Arch",busy:false,archived:true}},
    (team,main)=>[{agentId:"a-idle",currentAccountId:team},{agentId:"a-pend",currentAccountId:main,pendingAccountId:team},{agentId:"a-arch",currentAccountId:team}]);
   const results=await releaseHolders(f.deps,f.team.id);
-  expect(results.map(r=>r.outcome)).toEqual(["moved","cleared","dropped"]);
+  expect(results.map(r=>r.outcome)).toEqual(["moved","cleared","moved"]);
   expect(f.switchTo).toHaveBeenCalledExactlyOnceWith("a-idle",f.main.id,f.team.id);
   expect(await binding(f.store,"a-pend")).toMatchObject({currentAccountId:f.main.id,pendingAccountId:null});
-  expect(await binding(f.store,"a-arch")).toBeUndefined();
+  // A resume with no binding would run on the host CLI's sign-in, so the archived agent is bound to the default.
+  expect(await binding(f.store,"a-arch")).toMatchObject({currentAccountId:f.main.id,launchAccountId:f.main.id,pendingAccountId:null,status:"ready"});
  });
 
  it("clears an archived agent's pending selection without dropping its binding",async()=>{
@@ -86,5 +88,32 @@ describe("holders of an account",()=>{
   await expect(releaseHolders(f.deps,f.team.id)).rejects.toThrow(/another default/);
   expect(f.switchTo).not.toHaveBeenCalled();
   expect((await f.store.read()).bindings).toEqual(before);
+ });
+});
+
+describe("holders in states a failed switch leaves",()=>{
+ it("reports an agent it cannot check without failing the others",async()=>{
+  const f=await fixture({"a-idle":{title:"Idle",busy:false,archived:false}},team=>[{agentId:"a-bad",currentAccountId:team},{agentId:"a-idle",currentAccountId:team}]);
+  const inspect=f.deps.inspect;f.deps.inspect=async id=>{if(id==="a-bad")throw new Error("socket closed");return inspect(id);};
+  expect((await listHolders(f.deps,f.team.id))[0]).toMatchObject({agentId:"a-bad",state:"unknown"});
+  expect((await releaseHolders(f.deps,f.team.id)).map(r=>[r.outcome,r.detail])).toEqual([["skipped","Could not check this agent. Try again."],["moved",null]]);
+ });
+ it("does not call a failed launch a switch in progress",async()=>{
+  const f=await fixture({"a-fail":{title:"F",busy:false,archived:false}},team=>[{agentId:"a-fail",currentAccountId:null,launchAccountId:team,status:"error"}]);
+  expect((await releaseHolders(f.deps,f.team.id))[0].detail).toBe("Its last account switch failed. Choose an account for it in its chat.");
+ });
+ it.each([
+  ["a switch that was rolled back",{status:"error" as const,error:"The account switch failed. The previous account was restored."}],
+  ["another account selected next",{pendingAccountId:"OTHER"}],
+ ])("moves an idle agent after %s through the real switch service",async(_,extra)=>{
+  const f=await fixture({"a-idle":{title:"Idle",busy:false,archived:false}},team=>[{agentId:"a-idle",currentAccountId:team,launchAccountId:team}]);
+  const other=await f.store.add("claude","Other");
+  await f.store.change(r=>{r.integration.enabled=true;const b=r.bindings[0];Object.assign(b,extra);if(b.pendingAccountId==="OTHER")b.pendingAccountId=other.id;});
+  const service=new SwitchService({store:f.store,inspect:async()=>({provider:"claude",busy:false,archived:false}),checkAccount:async()=>({authStatus:"ready"}),
+   reload:async id=>{const b=(await f.store.read()).bindings.find(b=>b.agentId===id)!;
+    await atomicWrite(join(f.store.root,"receipts",encodeURIComponent(id)+".json"),JSON.stringify({accountId:b.launchAccountId,launchToken:b.launchToken,pid:1,at:new Date().toISOString()}));}});
+  f.deps.switchTo=(id,to,from)=>service.switchTo(id,to,from);
+  expect(await releaseHolders(f.deps,f.team.id)).toEqual([{agentId:"a-idle",title:"Idle",outcome:"moved",detail:null}]);
+  expect(await binding(f.store,"a-idle")).toMatchObject({currentAccountId:f.main.id,pendingAccountId:null,status:"ready"});
  });
 });

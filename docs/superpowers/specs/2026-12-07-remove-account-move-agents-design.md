@@ -41,7 +41,7 @@ office agent held the "Team" account).
   (the same set `store.remove` refuses on).
 - **Live, idle agent on the account** → switched to the provider default via prepare + apply.
 - **Pending selection of the account** → selection cleared (pending set back to current).
-- **Archived agent** → binding dropped; on resume it launches on whatever the default is then.
+- **Archived agent** → bound to the current default (a resume with no binding would run on the host CLI sign-in, not the default; found in final review).
 - **Busy agent** → skipped and listed as "busy, try again when it finishes".
 - **Agent no longer in Paseo** → left to the existing deleted-agent reconcile.
 - If the account is itself the default, the move button is hidden; "Clear default" stays the first step.

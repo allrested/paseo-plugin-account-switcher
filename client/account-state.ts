@@ -32,8 +32,8 @@ export function accountRemovalBlockers(account: Account, state: AccountState, ho
   return blockers;
 }
 
-const roleTag: Record<Holder["role"], string> = { current: "running on it", pending: "selected next", launching: "switching" };
-const stateTag: Partial<Record<Holder["state"], string>> = { archived: "archived", busy: "busy", missing: "not found" };
+const roleTag: Record<Holder["role"], string> = { current: "running on it", pending: "selected next", launching: "starting on it" };
+const stateTag: Partial<Record<Holder["state"], string>> = { archived: "archived", busy: "busy", missing: "not found", unknown: "status unknown" };
 export function holderTag(holder: Holder): string {
   return [roleTag[holder.role], stateTag[holder.state]].filter(Boolean).join(" · ");
 }
