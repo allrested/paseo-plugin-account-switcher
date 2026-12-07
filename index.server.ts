@@ -9,6 +9,7 @@ import { registerPaseoUsage } from "./server/paseo-usage";
 import { profileEnv } from "./server/session-env";
 import { accountFrom, boundAccount, type Registry } from "./server/store";
 import { SwitchRefusal } from "./server/switching";
+import { agentBusy, listHolders, releaseHolders, type HolderDeps } from "./server/holders";
 import { appendAccountNote, appendFailoverRow } from "./server/timeline";
 import { FAILOVER_KIND, type FailoverRow } from "./shared/failover";
 import type { AccountNote } from "./shared/timeline";
@@ -81,6 +82,15 @@ export default function contribute(server:PluginServerContext){
  });
  server.handle(rpc.renameAccount,async({accountId,label})=>{await controller.ready;return controller.store.change(r=>{const a=accountFrom(r,accountId);a.label=label;return rpc.AccountSchema.parse(a);});});
  server.handle(rpc.removeAccount,async({accountId},{paseo})=>{await controller.remove(accountId,paseo);return{};});
+ const holderDeps=(paseo:PaseoApi):HolderDeps=>({store:controller.store,switchTo:(agentId,to,from)=>controller.switcher(paseo).switchTo(agentId,to,from),
+  inspect:async id=>{const found=await paseo.agents.ref(id).refresh();if(!found)return null;const a=found.agent;return{title:a.title??null,busy:agentBusy(a),archived:!!a.archivedAt};}});
+ server.handle(rpc.accountHolders,async({accountId},{paseo})=>{await controller.ensureRuntime(paseo);return listHolders(holderDeps(paseo),accountId);});
+ server.handle(rpc.releaseAccount,async({accountId},{paseo})=>{
+  await controller.ensureRuntime(paseo);
+  // Per-agent failures come back as results; only a refusal of the whole release reaches the client as an error.
+  try{return await releaseHolders(holderDeps(paseo),accountId);}
+  catch(error){if(error instanceof SwitchRefusal)throw error;console.error(`Could not release account ${accountId}: ${reason(error)}`);throw new Error("Could not move the agents. Try again.");}
+ });
  server.handle(rpc.setFallback,async({provider,enabled})=>{await controller.ready;await controller.store.change(r=>{r.fallback[provider]=enabled;});return{};});
  server.handle(rpc.setDefaultAccount,async({provider,accountId},{paseo})=>{await controller.ensureRuntime(paseo);await controller.setDefault(provider,accountId);return{};});
  server.handle(rpc.startLogin,async({accountId,mode},{paseo})=>{await controller.ensureRuntime(paseo);return controller.startLogin(paseo,accountId,mode);});

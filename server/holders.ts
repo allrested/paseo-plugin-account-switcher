@@ -7,6 +7,11 @@ export type HolderDeps = { store: AccountStore; switchTo(agentId: string, to: st
  inspect(agentId: string): Promise<{ title: string | null; busy: boolean; archived: boolean } | null> };
 export type ReleaseResult = { agentId: string; title: string | null; outcome: "moved" | "cleared" | "dropped" | "skipped"; detail: string | null };
 
+/** Mid-turn, starting, or waiting on a permission: a switch would interrupt it. */
+export function agentBusy(a:{status:string;activeTurn?:unknown;pendingPermissions:unknown[]}):boolean{
+ return a.status==="running"||a.status==="initializing"||!!a.activeTurn||a.pendingPermissions.length>0;
+}
+
 // The same bindings `AccountStore.remove` refuses on.
 const holds=(b:StoredBinding,id:string)=>[b.currentAccountId,b.pendingAccountId,b.launchAccountId].includes(id);
 const roleOf=(b:StoredBinding,id:string):Holder["role"]=>b.currentAccountId===id?"current":b.pendingAccountId===id?"pending":"launching";

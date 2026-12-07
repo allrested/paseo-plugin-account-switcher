@@ -16,6 +16,7 @@ import { createUsageService, readCredentialVersion, usageChecksEnabled, type Acc
 import { renewExpiredClaudeToken } from "./usage/claude";
 import { LoginRefusal, LoginSessions, type LoginDependencies } from "./login";
 import { receiptProcessRuns } from "./process-identity";
+import { agentBusy } from "./holders";
 
 const execFileAsync=promisify(execFile);
 // Paseo sets these for its own Node processes, this plugin's included, and removes them before it starts an outside
@@ -432,7 +433,7 @@ export class AccountController {
   service=new SwitchService({store:this.store,applying:this.applying,usage:()=>this.usage.list(),checkAccount:async id=>{await requireIntegration();return this.checkAccount(id);},inspect:async(id)=>{
    const result=await paseo.agents.ref(id).refresh();if(!result)throw new SwitchRefusal("Agent not found.");
    const a=result.agent;
-   return{provider:a.provider,busy:a.status==="running"||a.status==="initializing"||!!a.activeTurn||a.pendingPermissions.length>0,archived:!!a.archivedAt};
+   return{provider:a.provider,busy:agentBusy(a),archived:!!a.archivedAt};
   },reload:async(id)=>{
    await requireIntegration();
    const agent=paseo.agents.ref(id) as {reload?:()=>Promise<unknown>;commands?:()=>Promise<unknown>};
