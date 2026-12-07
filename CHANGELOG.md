@@ -13,6 +13,7 @@
 - Import a gateway from one of Paseo's custom Claude providers that carries a base URL and bearer token, from **Find local profiles**.
 - Discover and link existing Claude subscription profiles, prefer subscriptions with more headroom for new agents, and move idle agents between subscriptions with per-agent results.
 - A gateway's usage reader is not held to the five-minute Claude request interval of 0.11.5: **Refresh** reads it at once, a visible list reads it every minute, and the gateway's own retry delay still applies.
+- Removing an account names the agents still on it, with whether each runs on it, has it selected next, is archived or busy. **Move to <default>** moves them all to the provider default: idle agents switch, pending selections are cleared, and archived agents are released so they resume on the default. Busy agents are listed with the reason and can be moved once they finish.
 
 ## 0.11.6 - 2026-12-02
 
