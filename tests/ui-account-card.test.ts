@@ -43,7 +43,8 @@ function mount(compact=false,source:Account["source"]="managed"){
   const render=()=>{fixture.render();return AccountCard(props as never);};
   return {render,props};
 }
-beforeEach(()=>{fixture.reset();fixture.rpc.mockReset().mockResolvedValue({});fixture.runs.length=0;});
+beforeEach(()=>{fixture.reset();fixture.rpc.mockReset().mockImplementation(async(name:string)=>name==="accounts.holders"?[]:{});fixture.runs.length=0;});
+const flush=()=>new Promise(resolve=>setTimeout(resolve));
 
 describe("account actions",()=>{
   it.each([false,true])("shows removal directly and requires confirmation with compact=%s",async compact=>{
@@ -53,7 +54,7 @@ describe("account actions",()=>{
     expect(button(render(),"Remove account").props.disabled).toBe(true);
     button(render(),"Clear default").props.onPress!();
     await Promise.all(fixture.runs);
-    expect(fixture.rpc).toHaveBeenCalledExactlyOnceWith("accounts.default",{provider:"claude",accountId:null});
+    expect(fixture.rpc.mock.calls.filter(([name])=>name!=="accounts.holders")).toEqual([["accounts.default",{provider:"claude",accountId:null}]]);
     props.state.defaults.claude=null;
     expect(button(render(),"Remove account").props.disabled).toBe(false);
     button(render(),"Cancel").props.onPress!();
@@ -95,3 +96,40 @@ describe("account actions",()=>{
   });
 });
 
+
+describe("agents on an account being removed",()=>{
+  const main:Account={...account,id:"main",label:"Main"};
+  const standup={agentId:"a",title:"Stand-up notes",role:"current",state:"idle"};
+  function mountHeld(defaultId:string|null){
+    const m=mount();
+    Object.assign(m.props.state,{defaults:{claude:defaultId,codex:null},accounts:[m.props.account,main]});
+    return m;
+  }
+  it("lists holders and moves them to the default",async()=>{
+    const {render}=mountHeld("main");
+    fixture.rpc.mockImplementation(async(name:string)=>name==="accounts.holders"?[standup]:[]);
+    button(render(),"Remove Work").props.onPress!();await flush();
+    const tree=render();
+    expect(text(tree)).toContain("Stand-up notes");
+    expect(text(tree)).toContain("running on it");
+    expect(button(tree,"Remove account").props.disabled).toBe(true);
+    button(tree,"Move to Main").props.onPress!();await Promise.all(fixture.runs);
+    expect(fixture.rpc).toHaveBeenCalledWith("accounts.release",{accountId:"work"});
+  });
+  it("hides the move when the account is the default",async()=>{
+    const {render}=mountHeld("work");
+    fixture.rpc.mockImplementation(async(name:string)=>name==="accounts.holders"?[standup]:{});
+    button(render(),"Remove Work").props.onPress!();await flush();
+    const tree=render();
+    expect(elements(tree).some(e=>e.type===Button&&String(e.props.children).startsWith("Move to"))).toBe(false);
+    expect(button(tree,"Clear default")).toBeDefined();
+  });
+  it("shows skipped agents after a move",async()=>{
+    const {render}=mountHeld("main");
+    fixture.rpc.mockImplementation(async(name:string)=>name==="accounts.holders"?[standup]:
+      [{agentId:"b",title:"Busy one",outcome:"skipped",detail:"Busy. Try again when it finishes."}]);
+    button(render(),"Remove Work").props.onPress!();await flush();
+    button(render(),"Move to Main").props.onPress!();await Promise.all(fixture.runs);await flush();
+    expect(text(render())).toContain("Busy one: Busy. Try again when it finishes.");
+  });
+});

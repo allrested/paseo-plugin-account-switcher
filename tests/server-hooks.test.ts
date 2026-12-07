@@ -703,3 +703,25 @@ describe("a turn that fails on a used-up account", () => {
     expect(controller.registry.autoFailover).toEqual({ claude: false, codex: true });
   });
 });
+
+describe("the agents that hold an account", () => {
+  const idle = { title: "Stand-up notes", status: "idle", pendingPermissions: [], archivedAt: null };
+  it("accounts.holders names them with their state", async () => {
+    const { handlers } = startAll(), { paseo } = paseoRecorder(idle);
+    await expect(handlers.get("accounts.holders")!({ accountId: "work" }, { paseo })).resolves.toEqual([
+      { agentId: "agent-1", title: "Stand-up notes", role: "current", state: "idle" },
+    ]);
+  });
+  it("accounts.release moves holders to the default through the switch service", async () => {
+    const registry = controller.registry as typeof controller.registry & { defaults?: unknown };
+    registry.defaults = { claude: null, codex: "second" };
+    controller.switchTo.mockClear();
+    try {
+      const { handlers } = startAll(), { paseo } = paseoRecorder(idle);
+      await expect(handlers.get("accounts.release")!({ accountId: "work" }, { paseo })).resolves.toEqual([
+        { agentId: "agent-1", title: "Stand-up notes", outcome: "moved", detail: null },
+      ]);
+      expect(controller.switchTo).toHaveBeenCalledWith("agent-1", "second", "work");
+    } finally { delete registry.defaults; }
+  });
+});
