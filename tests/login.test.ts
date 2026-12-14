@@ -175,12 +175,14 @@ it("signs the host's own CLI account in once it is signed out, in the host's hom
  expect((await f.controller.store.read()).accounts.find(a=>a.id===id)).toMatchObject({loginToken:null,login:null,authStatus:"ready",email:"fixture@example.test"});
 });
 
-it.each(["ready","unknown","error"] as const)("refuses to sign in over the host's CLI account while its sign-in is %s",async authStatus=>{
+it.each([["ready","Sign out of this account first."],["error","Sign out of this account first."],
+ // An API-key login has no Sign out to point at.
+ ["unknown","This account is not signed in with a subscription sign-in."]] as const)("refuses to sign in over the host's CLI account while its sign-in is %s",async(authStatus,message)=>{
  const f=await controllerFixture(),id=await hostAccount(f);
  // The saved status says signed out; the CLI, asked now, does not.
  await f.controller.store.change(state=>{state.accounts.find(a=>a.id===id)!.authStatus="needs_auth";});
  boundaries.probe.mockResolvedValueOnce({identityKey:null,email:null,plan:null,authStatus});
- await expect(f.controller.startLogin(f.paseo,id)).rejects.toThrow(/^Sign out of this account first\.$/);
+ await expect(f.controller.startLogin(f.paseo,id)).rejects.toThrow(message);
  expect(f.fake.createProcess).not.toHaveBeenCalled();
  const account=(await f.controller.store.read()).accounts.find(a=>a.id===id)!;
  expect(account.loginToken).toBeNull();expect(account.login??null).toBeNull();
@@ -196,7 +198,8 @@ it("refuses to sign in on a host that is set up for a gateway",async()=>{
 it("runs Claude's sign-in for the host's own account in the host's configuration",async()=>{
  const root=await mkdtemp(join(tmpdir(),"account-browser-login-"));roots.push(root);
  const store=new AccountStore(root),configuration=join(root,"host-claude");await store.initialize({claude:configuration,codex:join(root,"source-codex")});
- await store.change(state=>{state.commands={claude:[process.execPath],codex:[process.execPath]};state.sourceEnvironment.claude={CLAUDE_CONFIG_DIR:configuration};});
+ // The host's own command arguments are the host's business: the rules that keep an added profile isolated do not apply.
+ await store.change(state=>{state.commands={claude:[process.execPath,"--settings",join(root,"no-such-settings.json")],codex:[process.execPath]};state.sourceEnvironment.claude={CLAUDE_CONFIG_DIR:configuration};});
  const registry=await store.read(),host=registry.accounts.find(a=>a.id==="system-claude")!;
  const fake=transport(),sessions=new LoginSessions({createProcess:fake.createProcess,finish:vi.fn(async()=>true)});closers.push(()=>sessions.close());
  await sessions.start(host,registry,root,"attempt-one");
@@ -205,6 +208,8 @@ it("runs Claude's sign-in for the host's own account in the host's configuration
  // Only an account with a sign-in of its own is signed in here.
  for(const other of [{...host,baseUrl:"https://gateway.example.test"},{...host,id:"gateway-one",source:"gateway" as const},{...host,id:"linked-one",source:"linked" as const}])
   await expect(sessions.start(other,registry,root,"attempt-two")).rejects.toThrow(/^Add a separate account for isolated sign-in\.$/);
+ // A daemon started from an agent's session has that agent's profile as the host's home: its card signs it in.
+ await expect(sessions.start({...host,home:join(root,"accounts","added-one","claude")},registry,root,"attempt-two")).rejects.toThrow(/^This host’s CLI runs on an added account’s profile\. Use that account’s card\.$/);
  expect(fake.createProcess).toHaveBeenCalledTimes(1);
 });
 

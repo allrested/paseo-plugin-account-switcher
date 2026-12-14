@@ -9,7 +9,7 @@ import type { StoredAccount } from "../server/store";
 const boundaries=vi.hoisted(()=>({exec:vi.fn(),probe:vi.fn(),invalidate:vi.fn()}));
 vi.mock("node:child_process",async original=>({...await original<typeof import("node:child_process")>(),execFile:boundaries.exec}));
 vi.mock("../server/auth",async original=>({...await original<typeof import("../server/auth")>(),probeAccount:boundaries.probe}));
-vi.mock("../server/usage",async original=>({...await original<typeof import("../server/usage")>(),createUsageService:()=>({start:vi.fn(),close:vi.fn(async()=>{}),invalidate:boundaries.invalidate,refresh:vi.fn(async()=>[]),list:vi.fn(async()=>[])})}));
+vi.mock("../server/usage",async original=>({...await original<typeof import("../server/usage")>(),readCredentialVersion:vi.fn(async()=>"present:fixture"),createUsageService:()=>({start:vi.fn(),close:vi.fn(async()=>{}),invalidate:boundaries.invalidate,refresh:vi.fn(async()=>[]),list:vi.fn(async()=>[])})}));
 
 const signedIn={identityKey:"fixture-account",email:"fixture@example.test",plan:"plus",authStatus:"ready"},signedOut={identityKey:null,email:null,plan:null,authStatus:"needs_auth"};
 const roots:string[]=[],closers:Array<()=>Promise<void>>=[];
@@ -130,6 +130,43 @@ it("counts the account as signed out when the CLI reported a failure but the sig
  boundaries.exec.mockImplementation((_file,_args,_options,callback)=>callback({killed:true,signal:"SIGTERM"},"",""));
  boundaries.probe.mockResolvedValue(signedOut);
  await expect(f.controller.signOut(f.account.id)).resolves.toMatchObject({authStatus:"needs_auth"});
+});
+
+it("does not report a sign-out as done when the sign-in cannot be checked afterwards",async()=>{
+ const f=await fixture();
+ boundaries.probe.mockResolvedValue({identityKey:null,email:null,plan:null,authStatus:"error"});
+ await expect(f.controller.signOut(f.account.id)).rejects.toThrow(/^The sign-out ran, but the sign-in could not be checked\. Select Check sign-in\.$/);
+ expect(await stored(f,f.account.id)).toMatchObject({authStatus:"error"});
+});
+
+it("counts the account as signed out when a login of another kind remains, such as an API key",async()=>{
+ const f=await fixture();
+ boundaries.probe.mockResolvedValue({identityKey:null,email:null,plan:null,authStatus:"unknown"});
+ await expect(f.controller.signOut(f.account.id)).resolves.toMatchObject({authStatus:"unknown"});
+ // The same answer after a command that failed proves nothing.
+ boundaries.exec.mockImplementation((_file,_args,_options,callback)=>callback({code:1},"",""));
+ await f.controller.store.change(state=>{state.accounts.find(a=>a.id===f.account.id)!.authStatus="ready";});
+ await expect(f.controller.signOut(f.account.id)).rejects.toThrow(/^Could not sign out with the Codex CLI\. Try again\.$/);
+});
+
+it("keeps the proof of a sign-in it could not delete, so its limits stay readable",async()=>{
+ const f=await fixture();
+ // The limits reader trusts a saved sign-in only with this proof, which a credential check leaves.
+ await f.controller.checkAccount(f.account.id,true);
+ const reader=async()=>(await f.controller.quotaAccounts()).find(a=>a.id===f.account.id)!;
+ expect(await reader()).toMatchObject({credentialVersion:"present:fixture",identityCredentialVersion:"present:fixture"});
+ boundaries.exec.mockImplementation((_file,_args,_options,callback)=>callback({code:1},"",""));
+ await expect(f.controller.signOut(f.account.id)).rejects.toThrow(/^Could not sign out with the Codex CLI\. Try again\.$/);
+ expect(await reader()).toMatchObject({credentialVersion:"present:fixture",identityCredentialVersion:"present:fixture"});
+});
+
+it("refuses the host's CLI account when its home is an added account's profile",async()=>{
+ const f=await fixture();
+ // A daemon started from an agent's session inherits that agent's profile as the host's home.
+ await f.controller.store.change(state=>{state.accounts.find(a=>a.id==="system-codex")!.home=f.home;});
+ await f.controller.checkAccount("system-codex");
+ await expect(f.controller.signOut("system-codex")).rejects.toThrow(/^This host’s CLI runs on an added account’s profile\. Use that account’s card\.$/);
+ expect(boundaries.exec).not.toHaveBeenCalled();
 });
 
 it("says so when the CLI still reports the account as signed in",async()=>{

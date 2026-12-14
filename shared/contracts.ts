@@ -72,7 +72,7 @@ export type Account = z.infer<typeof AccountSchema>;
 export const isHostGateway = (account: Pick<Account, "source" | "baseUrl">): boolean => account.source === "system" && Boolean(account.baseUrl);
 /** An added gateway or a host gateway. Neither has a sign-in to check or subscription limits to read. */
 export const isGateway = (account: Pick<Account, "source" | "baseUrl">): boolean => account.source === "gateway" || isHostGateway(account);
-/** An account with a provider sign-in of its own, which the provider CLI can delete and replace: an added account, or the host's CLI account. */
+/** An account with a provider sign-in of its own, which the provider CLI can delete and replace: an added account, or the host's CLI account unless the host is set up for a gateway. */
 export const hasSignIn = (account: Pick<Account, "source" | "baseUrl">): boolean => account.source === "managed" || account.source === "system" && !isHostGateway(account);
 export const BindingSchema = z.object({
   agentId: z.string(), provider: ProviderSchema,

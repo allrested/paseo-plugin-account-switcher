@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import type { PaseoApi } from "./paseo-api";
 import { linkedCredentialHome, validateLinkedProfile } from "./claude-profiles";
@@ -82,12 +82,21 @@ function decodeClaims(token: unknown): Record<string, unknown> {
   try { const decoded = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8")); return decoded && typeof decoded === "object" ? decoded : {}; } catch { return {}; }
 }
 
+/** Refuses the host's CLI account when its home is one of this plugin's own profiles, as on a daemon started from an
+ * agent's session, which inherits that agent's profile. The sign-in there is an added account's, and only that account's
+ * card may delete or replace it. */
+export function assertHostHome(account: StoredAccount, root: string): void {
+  if (account.source === "system" && resolve(account.home).startsWith(join(resolve(root), "accounts") + sep)) throw new Error("This host’s CLI runs on an added account’s profile. Use that account’s card.");
+}
+
 /** Signs an account out with the provider CLI's own command, so the CLI deletes the sign-in wherever it keeps it; the
- * plugin deletes no credential itself. Returns whether the CLI reported the sign-out done; its output is not kept. */
-export async function signOutAccount(account: StoredAccount, registry: Registry): Promise<boolean> {
+ * plugin deletes no credential itself. `root`: the plugin's directory. Returns whether the CLI reported the sign-out
+ * done; its output is not kept. */
+export async function signOutAccount(account: StoredAccount, registry: Registry, root: string): Promise<boolean> {
   if (!hasSignIn(account)) throw new Error("This account has no sign-in to remove.");
   // Not a subscription sign-in, such as an API key: it stays in place.
   if (account.authStatus === "unknown") throw new Error("This account is not signed in with a subscription sign-in.");
+  assertHostHome(account, root);
   const command = accountCommand(registry, account.provider);
   if (account.source === "managed") {
     // The command must act on this profile alone. CLI arguments that move the CLI's home or its credential store, or a
@@ -95,7 +104,7 @@ export async function signOutAccount(account: StoredAccount, registry: Registry)
     try { await assertManagedCommand(account.provider, command.slice(1)); }
     catch { throw new Error("CLI arguments are incompatible with isolated sign-in. Remove provider authentication overrides."); }
     try {
-      if (!(await lstat(account.home)).isDirectory() || await realpath(account.home) !== join(await realpath(dirname(dirname(dirname(account.home)))), "accounts", account.id, account.provider)) throw new Error();
+      if (!(await lstat(account.home)).isDirectory() || await realpath(account.home) !== join(await realpath(root), "accounts", account.id, account.provider)) throw new Error();
     } catch { throw new Error("The isolated profile is missing or invalid. Remove the account and add it again."); }
   }
   const result = await status(command, account.provider === "claude" ? ["auth", "logout"] : ["logout"], accountEnvironment(account, registry));

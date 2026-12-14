@@ -55,9 +55,13 @@ agents must move first) or signed in again, but only while no agent uses it.
   (`claude auth logout`, `codex logout`), then checks the sign-in again. A check that still reports
   `ready` is an error. The account keeps its entry, its default setting and its bindings.
 - That check decides the outcome, not the command's exit code: a command that failed or ran out of time
-  after the sign-in was gone has signed the account out. For an added account the command runs only when
-  the CLI's configured arguments leave its home and credential store alone and the profile directory is
-  the plugin's own.
+  after the sign-in was gone has signed the account out, and a check that cannot read the sign-in after
+  a command that succeeded is reported as a sign-out that could not be confirmed. For an added account
+  the command runs only when the CLI's configured arguments leave its home and credential store alone
+  and the profile directory is the plugin's own.
+- The host's CLI account is refused, for sign-out and sign-in, when its home is one of the plugin's own
+  profiles, which happens on a daemon started from an agent's session: that sign-in is an added
+  account's (found in review, 2026-12-14).
 - A sign-in may start when (a) the account is an added one that no agent uses, as before, or (b) a
   fresh check reports the account as signed out, whatever agents use it. A Current CLI account can be
   signed in only under (b); otherwise the answer is "Sign out of this account first."

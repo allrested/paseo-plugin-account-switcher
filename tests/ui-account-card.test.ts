@@ -151,6 +151,14 @@ describe("signing an account out",()=>{
     expect(fixture.rpc).toHaveBeenCalledExactlyOnceWith("auth.sign-out",{accountId:"work"});
     expect(confirm(render())).toBeUndefined();
   });
+  it("keeps the confirmation open when the sign-out fails",async()=>{
+    const {render}=mount();
+    fixture.rpc.mockImplementation(async(name:string)=>{if(name==="auth.sign-out")throw new Error("Could not sign out with the Claude Code CLI. Try again.");return{};});
+    button(render(),"Sign out of Work").props.onPress!();
+    confirm(render()).props.onPress!();
+    await Promise.allSettled(fixture.runs);
+    expect(confirm(render())).toBeDefined();
+  });
   it.each([
     ["a gateway",{source:"gateway",baseUrl:"https://gateway.example.test"}],
     ["a linked profile",{source:"linked"}],

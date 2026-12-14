@@ -147,7 +147,7 @@ Claude limit checks run at most once every five minutes per profile. **Refresh**
 
 Open **Manage** for sign-in, limits, default, and rename actions. Each added account has a visible **Remove** button. Its confirmation explains any blockers and offers **Clear default** when needed. The host’s **Current CLI** entries explain why they cannot be removed. Account rows show identity, default status, and counts of current and pending agents.
 
-**Sign out** on an added account or a **Current CLI** entry deletes its sign-in on the host and keeps the account, its default setting and its agents. The card then offers sign-in, so the same login or another one takes the same place, for example when an account's sign-in stops working. Agents on the account stop working until you sign in again, and signing out a **Current CLI** entry also signs that CLI out in the host's terminals. Gateways, linked profiles and API-key logins have no **Sign out**.
+**Sign out** on an added account or a **Current CLI** entry deletes its sign-in on the host and keeps the account, its default setting and its agents. The signed-out card offers sign-in, so the same login or another one takes the same place, for example when an account's sign-in stops working. Agents on the account stop working until you sign in again, and signing out a **Current CLI** entry also signs that CLI out in the host's terminals. Gateways, linked profiles and API-key logins have no **Sign out**.
 
 ### Default for new agents
 

@@ -281,8 +281,8 @@ export class AccountController {
    // Agents on an account use its sign-in, and so does every terminal on the host for the host's CLI account. A new
    // sign-in may take its place under them only when the CLI, asked now, reports the account as signed out.
    const held=(state:Registry)=>state.bindings.some(b=>b.currentAccountId===id||b.launchAccountId===id||b.currentAccountId===null&&b.pendingAccountId===id);
-   const signedOut=(account.source==="system"||held(registry))&&(await this.checkAccount(id)).authStatus==="needs_auth";
-   if(account.source==="system"&&!signedOut)throw new Error("Sign out of this account first.");
+   const checked=account.source==="system"||held(registry)?(await this.checkAccount(id)).authStatus:null,signedOut=checked==="needs_auth";
+   if(account.source==="system"&&!signedOut)throw new Error(checked==="unknown"?"This account is not signed in with a subscription sign-in.":"Sign out of this account first.");
    return await this.logins.start(account,registry,this.store.root,token,mode,async()=>{
     await this.store.change(state=>{const current=accountFrom(state,id);if(current.loginToken)throw new LoginRefusal("Sign-in is already open. Continue or cancel the current attempt.");if(!signedOut&&held(state))throw new LoginRefusal("Switch agents away from this account before signing in again.");current.loginToken=token;current.login={sessionId:token,mode:account.provider==="claude"?"browser":mode};});
     this.usage.invalidate(id);
@@ -344,14 +344,14 @@ export class AccountController {
   await this.ready;
   const state=await this.store.read(),account=accountFrom(state,id);
   if(account.loginToken||this.startingLogins.has(id))throw new Error("Finish or cancel sign-in first.");
-  const done=await signOutAccount(account,state);
-  this.credentialVersions.delete(id);this.credentialProofs.delete(id);this.renewals.delete(id);
+  const done=await signOutAccount(account,state,this.store.root);
   // A check that began before the sign-out may still report the deleted sign-in.
   await this.checks.get(id)?.catch(()=>{});
   const checked=await this.checkAccount(id);
-  // The check decides, not the command's exit code: a CLI that failed after deleting the sign-in has signed the account out.
-  if(checked.authStatus==="ready"||!done&&checked.authStatus!=="needs_auth")throw new Error(done?"The CLI still reports this account as signed in. Try again.":`Could not sign out with the ${cliName[account.provider]} CLI. Try again.`);
-  return AccountSchema.parse(checked);
+  // The check decides, not the command's exit code: a CLI that failed after deleting the sign-in has signed the account
+  // out. After a command that succeeded, `unknown` means a login of another kind remains, such as an API key.
+  if(checked.authStatus==="needs_auth"||done&&checked.authStatus==="unknown")return AccountSchema.parse(checked);
+  throw new Error(!done?`Could not sign out with the ${cliName[account.provider]} CLI. Try again.`:checked.authStatus==="ready"?"The CLI still reports this account as signed in. Try again.":"The sign-out ran, but the sign-in could not be checked. Select Check sign-in.");
  }
  private async reconcileLogins(){
   const state=await this.store.read();
