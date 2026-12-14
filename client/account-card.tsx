@@ -3,10 +3,10 @@ import { Modal } from "@getpaseo/plugin/client/react-native";
 import { SettingsAction, SettingsCard, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
-import { isGateway, isHostGateway, cancelLogin, checkLogin, refreshUsage, rotateGateway, removeAccount, renameAccount, setDefaultAccount, startLogin, accountHolders, releaseAccount,
+import { isGateway, isHostGateway, hasSignIn, cancelLogin, checkLogin, refreshUsage, rotateGateway, removeAccount, renameAccount, setDefaultAccount, startLogin, signOut, accountHolders, releaseAccount,
   type Account, type AccountState, type Holder, type LoginSession, type ReleaseResult, type UsageSnapshot } from "../shared/contracts";
 import type { AccountsProps } from "./accounts";
-import { accountRemovalBlockers, holderTag, signInFeedback, visibleSignInFeedback } from "./account-state";
+import { accountRemovalBlockers, canSignOut, holderTag, signInFeedback, signOutNotes, visibleSignInFeedback } from "./account-state";
 import { body, Button, Field, heading, muted, Notice, QuotaSummary, row, StatusDot, toneColor } from "./components";
 import { useAction } from "./data";
 import { accountStatus, errorMessage } from "./format";
@@ -28,7 +28,8 @@ export function AccountCard({ account, state, snapshot, checksOff, now, theme, l
   const check = useRpc(checkLogin);
   const refresh = useRpc(refreshUsage);
   const action = useAction(host.id, onChanged);
-  const [panel, setPanel] = useState<"none" | "manage" | "rename" | "remove" | "rotate" | "usage">("none");
+  const logout = useRpc(signOut);
+  const [panel, setPanel] = useState<"none" | "manage" | "rename" | "remove" | "rotate" | "usage" | "signout">("none");
   const [label, setLabel] = useState(account.label);
   const [notice, setNotice] = useState<ReturnType<typeof signInFeedback> | null>(null);
   const fetchHolders = useRpc(accountHolders);
@@ -43,7 +44,9 @@ export function AccountCard({ account, state, snapshot, checksOff, now, theme, l
   const loginSession = account.login;
   const status = accountStatus(account, snapshot);
   const busy = action.isPending;
-  const needsLogin = managed && !loginSession && (account.authStatus === "needs_auth" || snapshot?.status === "needs_auth");
+  // The host's CLI account signs in here only once its CLI reports it signed out; limits that ask for a sign-in are not enough.
+  const needsLogin = hasSignIn(account) && !loginSession && (account.authStatus === "needs_auth" || managed && snapshot?.status === "needs_auth");
+  const signOutText = signOutNotes(account, inUse);
   const blockers = accountRemovalBlockers(account, state, holders);
   // Without the list the dialog falls back to the bindings it already has.
   const loadHolders = () => fetchHolders({ accountId: account.id }).then(setHolders, () => setHolders(null));
@@ -87,6 +90,7 @@ export function AccountCard({ account, state, snapshot, checksOff, now, theme, l
       </View>
       <View style={{ ...row, gap: 4 }}>
         <Button theme={theme} variant="ghost" onPress={() => { setNotice(null); setPanel("manage"); }} label={`Manage ${account.label}`}>Manage</Button>
+        {canSignOut(account) ? <Button theme={theme} variant="ghost" disabled={busy} onPress={() => { setNotice(null); setPanel("signout"); }} label={`Sign out of ${account.label}`}>Sign out</Button> : null}
         {account.source !== "system" ? <Button theme={theme} variant="danger" disabled={busy} onPress={openRemove} label={`Remove ${account.label}`}>Remove</Button> : null}
       </View>
     </View>
@@ -105,7 +109,7 @@ export function AccountCard({ account, state, snapshot, checksOff, now, theme, l
     {panel === "none" && action.error ? <Notice theme={theme} tone="danger">{errorMessage(action.error)}</Notice> : null}
     {(!isGateway(account) || account.usage) && <QuotaSummary theme={theme} snapshot={snapshot} now={now} compact={layout.compact} hideAuth={Boolean(needsLogin || visibleNotice)}
       onRefresh={loginSession || checksOff ? undefined : () => action.run(() => refresh({ accountId: account.id }))} refreshing={busy} />}
-    {panel !== "none" ? <Modal title={panel === "remove" ? `Remove “${account.label}”?` : panel === "rename" ? "Rename account" : account.label} open onOpenChange={open => { if (!open) { setPanel("none"); setNewToken(""); } }}>
+    {panel !== "none" ? <Modal title={panel === "remove" ? `Remove “${account.label}”?` : panel === "signout" ? `Sign out of “${account.label}”?` : panel === "rename" ? "Rename account" : account.label} open onOpenChange={open => { if (!open) { setPanel("none"); setNewToken(""); } }}>
       <Modal.Content>
         {panel === "manage" ? <>
           <SettingsCard>
@@ -118,7 +122,7 @@ export function AccountCard({ account, state, snapshot, checksOff, now, theme, l
           </SettingsCard>
           {managed && !loginSession && !needsLogin ? <View style={{ gap: 6 }}><Text style={muted(theme)}>Sign in again</Text><View style={row}>{loginButtons()}</View></View> : null}
           {isHostGateway(account) ? <Text style={muted(theme)}>This host’s Claude settings send it to {account.baseUrl}. Other accounts do not inherit those gateway settings.</Text>
-            : !managed ? <Text style={muted(theme)}>Uses this host’s CLI sign-in. Manage it in the CLI; it cannot be removed here.</Text> : null}
+            : !managed ? <Text style={muted(theme)}>Uses this host’s CLI sign-in, which terminals on this host share; it cannot be removed here.</Text> : null}
           {account.source !== "system" ? <Button theme={theme} variant="danger" disabled={busy} onPress={openRemove}>Remove account</Button> : null}
         </> : panel === "rotate" ? <View style={{ gap: 8 }}>
           <Text style={body(theme)}>New launches to {account.baseUrl} will use the replacement token.</Text>
@@ -130,7 +134,14 @@ export function AccountCard({ account, state, snapshot, checksOff, now, theme, l
         : panel === "rename" ? <View style={{ gap: 12 }}>
           <Field theme={theme} value={label} onChangeText={setLabel} maxLength={80} accessibilityLabel={`New name for ${account.label}`} placeholder="Account name" autoCapitalize="sentences" autoFocus onSubmitEditing={saveName} />
           <View style={row}><Button theme={theme} variant="primary" disabled={busy || !label.trim()} onPress={saveName}>Save</Button><Button theme={theme} variant="ghost" disabled={busy} onPress={() => setPanel("manage")}>Cancel</Button></View>
-        </View> : <>
+        </View> : panel === "signout" ? <>
+          <Text style={body(theme)}>{signOutText.body}</Text>
+          {signOutText.warning ? <Notice theme={theme} tone="warning">{signOutText.warning}</Notice> : null}
+          <View style={row}>
+            <Button theme={theme} variant="danger" disabled={busy} onPress={() => action.run(async () => { await logout({ accountId: account.id }); setPanel("none"); })}>{busy ? "Signing out…" : "Sign out"}</Button>
+            <Button theme={theme} variant="ghost" disabled={busy} onPress={() => setPanel("none")}>Cancel</Button>
+          </View>
+        </> : <>
           <Text style={body(theme)}>{account.source === "linked" ? "Unlink this profile from Paseo? Its files and sign-in stay on the host." : account.source === "gateway" ? "Remove this gateway and its stored API token from the daemon?" : "This removes the saved sign-in from Paseo. You can add the account again later."}</Text>
           {blockers.map(message => <Notice key={message} theme={theme} tone="warning">{message}</Notice>)}
           {holders?.length ? <View style={{ gap: 4 }}>{holders.map(holder => <Text key={holder.agentId} selectable style={body(theme)}>

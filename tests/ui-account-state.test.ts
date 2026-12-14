@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountRemovalBlockers, signInFeedback, visibleSignInFeedback } from "../client/account-state";
+import { accountRemovalBlockers, canSignOut, signInFeedback, signOutNotes, visibleSignInFeedback } from "../client/account-state";
 import type { Account, AccountState } from "../shared/contracts";
 
 const account: Account = { id: "account", provider: "claude", source: "managed", label: "Work", email: null, plan: null, authStatus: "ready", createdAt: "2026-11-06", login: null };
@@ -19,10 +19,41 @@ describe("account recovery guidance", () => {
     expect(visibleSignInFeedback(account, null)).toBeNull();
     expect(visibleSignInFeedback({ ...account, authStatus: "error", login: { sessionId: "login", mode: "browser" } }, null)).toBeNull();
   });
-  it("uses the CLI's own login command for a genuinely signed-out system account", () => {
-    expect(signInFeedback({ ...account, source: "system", authStatus: "needs_auth" }).text).toContain("claude auth login");
-    expect(signInFeedback({ ...account, provider: "codex", source: "system", authStatus: "needs_auth" }).text).toContain("codex login");
+  it("asks a signed-out account to sign in here, the host's CLI account too", () => {
+    for (const source of ["system", "managed"] as const) {
+      expect(signInFeedback({ ...account, source, authStatus: "needs_auth" }).text).toBe("Sign in to this account to use it in agents.");
+    }
     expect(signInFeedback({ ...account, provider: "codex", authStatus: "error" }).text).not.toContain("Claude");
+  });
+});
+
+describe("signing out", () => {
+  it("offers sign-out only for a sign-in that is there", () => {
+    for (const source of ["managed", "system"] as const) {
+      expect(canSignOut({ ...account, source })).toBe(true);
+      // A sign-in the check cannot read is the one most worth replacing.
+      expect(canSignOut({ ...account, source, authStatus: "error" })).toBe(true);
+      expect(canSignOut({ ...account, source, authStatus: "needs_auth" })).toBe(false);
+      // Not a subscription sign-in, such as an API key.
+      expect(canSignOut({ ...account, source, authStatus: "unknown" })).toBe(false);
+      expect(canSignOut({ ...account, source, login: { sessionId: "login", mode: "browser" } })).toBe(false);
+    }
+    expect(canSignOut({ ...account, source: "gateway", baseUrl: "https://gateway.example.test" })).toBe(false);
+    expect(canSignOut({ ...account, source: "linked" })).toBe(false);
+    expect(canSignOut({ ...account, source: "system", baseUrl: "https://gateway.example.test" })).toBe(false);
+  });
+  it("says what a sign-out stops", () => {
+    expect(signOutNotes(account, 0)).toEqual({
+      body: "This deletes the sign-in saved for this account on the host. The account stays in the list, and you can sign in again with the same login or another one.",
+      warning: null,
+    });
+    expect(signOutNotes(account, 1).warning).toBe("1 agent uses this account and stops working until you sign in again.");
+    expect(signOutNotes(account, 2).warning).toBe("2 agents use this account and stop working until you sign in again.");
+    // The host's own sign-in also serves agents that no binding names, so they are not counted.
+    expect(signOutNotes({ ...account, provider: "codex", source: "system" }, 3)).toEqual({
+      body: "This signs Codex out on this host, in its terminals too. You can sign in again here with the same login or another one.",
+      warning: "Agents that run on this host’s CLI sign-in stop working until you sign in again.",
+    });
   });
 });
 
