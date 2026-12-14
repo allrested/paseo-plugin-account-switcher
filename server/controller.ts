@@ -5,11 +5,11 @@ import { join, dirname, resolve } from "node:path";
 import { lstat, readFile, realpath, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import type { PaseoApi } from "./paseo-api";
-import { AccountSchema, missingCli, type LoginSession, type Provider, isGateway, isHostGateway } from "../shared/contracts";
+import { AccountSchema, cliName, missingCli, type LoginSession, type Provider, isGateway, isHostGateway } from "../shared/contracts";
 import { AccountStore, accountFrom, boundAccount, type Registry, type StoredAccount, type StoredBinding } from "./store";
 import { gatewayCredentials, gatewayEnvironment, linkedCredentialHome, reconcileHostGateway, validateLinkedProfile } from "./claude-profiles";
 import { prepareProfile } from "./profiles";
-import { accountCommand, accountEnvironment, launchLogin, probeAccount, removeAccountCredentials } from "./auth";
+import { accountCommand, accountEnvironment, launchLogin, probeAccount, removeAccountCredentials, signOutAccount } from "./auth";
 import { installIntegration, restoreIntegration, writeLaunchers, prepareRuntime, reconcileIntegration } from "./integration";
 import { SwitchRefusal, SwitchService } from "./switching";
 import { createUsageService, readCredentialVersion, usageChecksEnabled, type AccountReadOptions, type QuotaAccount } from "./usage";
@@ -332,6 +332,21 @@ export class AccountController {
   await this.store.change(r=>{const a=accountFrom(r,id);if(a.loginToken===token){a.loginToken=null;a.login=null;}});
   this.usage.invalidate(id);
   return AccountSchema.parse(await this.checkAccount(id));
+ }
+ /** Deletes the account's sign-in. Its entry, default and agents stay, so the next sign-in takes the same place; agents
+  * on it fail until then. */
+ async signOut(id:string){
+  await this.ready;
+  const state=await this.store.read(),account=accountFrom(state,id);
+  if(account.loginToken||this.startingLogins.has(id))throw new Error("Finish or cancel sign-in first.");
+  const done=await signOutAccount(account,state);
+  this.credentialVersions.delete(id);this.credentialProofs.delete(id);this.renewals.delete(id);
+  // A check that began before the sign-out may still report the deleted sign-in.
+  await this.checks.get(id)?.catch(()=>{});
+  const checked=await this.checkAccount(id);
+  // The check decides, not the command's exit code: a CLI that failed after deleting the sign-in has signed the account out.
+  if(checked.authStatus==="ready"||!done&&checked.authStatus!=="needs_auth")throw new Error(done?"The CLI still reports this account as signed in. Try again.":`Could not sign out with the ${cliName[account.provider]} CLI. Try again.`);
+  return AccountSchema.parse(checked);
  }
  private async reconcileLogins(){
   const state=await this.store.read();
