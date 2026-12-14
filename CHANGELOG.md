@@ -14,6 +14,7 @@
 - Discover and link existing Claude subscription profiles, prefer subscriptions with more headroom for new agents, and move idle agents between subscriptions with per-agent results.
 - A gateway's usage reader is not held to the five-minute Claude request interval of 0.11.5: **Refresh** reads it at once, a visible list reads it every minute, and the gateway's own retry delay still applies.
 - Removing an account names the agents still on it, with whether each runs on it, has it selected next, is archived or busy. **Move to <default>** moves them all to the provider default: idle agents switch, pending selections are cleared, and archived agents are bound to the default so they resume on it. Busy agents are listed with the reason and can be moved once they finish.
+- **Sign out** on the card of an added account, and of the host's **Current CLI** account, deletes its sign-in with the provider CLI's own command after a confirmation that says which agents stop working. The account, its default setting and its agents stay, and the card then offers sign-in, so the same login or another one takes the same place. Agents on an account do not block its sign-out, and a signed-out account can be signed in while agents are still on it. Gateways, linked profiles and API-key logins have no **Sign out**.
 
 ## 0.11.6 - 2026-12-02
 

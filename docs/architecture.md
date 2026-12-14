@@ -154,9 +154,13 @@ flowchart TD
 
 ## Sign-in
 
-The daemon runs the official provider CLI under the managed profile. Claude uses its native subscription login; Codex uses app-server login with browser or device-code mode. The plugin accepts only the expected official authorization URL formats and keeps temporary links and codes in memory.
+The daemon runs the official provider CLI under the managed profile, or for the host's CLI account in the host's own configuration, with no profile to prepare. Claude uses its native subscription login; Codex uses app-server login with browser or device-code mode. The plugin accepts only the expected official authorization URL formats and keeps temporary links and codes in memory.
 
 A persisted reservation prevents another sign-in or account switch while a process may still use the profile. Completion requires the matching process receipt and an identity check. Cancel stops the process before releasing the reservation; uncertain termination keeps the account reserved for recovery. Reload cleanup stops active sign-ins.
+
+`auth.sign-out` deletes an account's sign-in by running the CLI's own command (`claude auth logout`, `codex logout`) in the account's environment; the plugin deletes no credential itself. It applies to an added account and to the host's CLI account, not to a gateway, a host set up for a gateway, a linked profile or a login that is not a subscription sign-in (`unknown`, such as an API key). For an added account the command runs only when its arguments leave the CLI's home alone and the profile directory is the plugin's own, so it cannot reach another profile. The registry entry, the default and the bindings stay, and agents on the account fail until the next sign-in. A check that began before the command is awaited, and a fresh check then decides the outcome: a command that failed after the sign-in was gone counts as a sign-out, and one that succeeded while the CLI still reports a sign-in is an error.
+
+A signed-in account that agents use refuses a new sign-in, as before. An account that a check made at that moment reports as signed out may start one with agents still on it, and the host's CLI account may start one only then: its sign-in is shared with every terminal on the host, so it is never replaced while it works.
 
 The UI uses the public host modal and clipboard API. In the Electron desktop app, it keeps the Paseo 0.8-compatible copy-link flow: users paste the link into their ordinary browser. Web uses a new browser tab; native mobile uses React Native Linking. Automatic opening or copying is best effort, with explicit buttons and selectable text as fallbacks. Codex browser callbacks require a browser on the daemon machine; device-code login works from another device.
 
