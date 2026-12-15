@@ -114,7 +114,9 @@ export class SwitchService {
    const selected=state.defaults[provider]??(balance?"system-claude":null);if(!selected)return;
    const account=accountFrom(state,selected);
    if(account.provider!==provider)throw new SwitchRefusal("The default account belongs to another provider.");
-   if(account.loginToken)throw new SwitchRefusal("Default account sign-in is still in progress.");
+   // The host account that only stands in for a missing default is no choice of the user's: while it signs in, the
+   // other accounts still serve.
+   if(account.loginToken&&state.defaults[provider]===selected)throw new SwitchRefusal("Default account sign-in is still in progress.");
    const usage=await this.deps.usage?.().catch(()=>[])??[];
    const evidence={defaultId:selected,accounts:state.accounts.filter(a=>a.provider===provider && !isGateway(a)),preferHeadroom:balance,usage,model,now:Date.now()};
    let chosen:string|undefined,defaultStatus:string|undefined;
@@ -123,6 +125,7 @@ export class SwitchService {
    // The host gateway standing in because there is no default is not a choice, so balancing still looks at the subscriptions.
    const pinned=state.defaults[provider]===selected&&isGateway(account);
    for(const id of state.fallback[provider]&&!pinned?launchOrder(evidence):[selected]){
+     if(id===selected&&account.loginToken)continue;
      const {authStatus}=await this.deps.checkAccount(id);
      if(id===selected)defaultStatus=authStatus;
      if(authStatus==="ready"){chosen=id;break;}

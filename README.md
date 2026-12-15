@@ -147,6 +147,8 @@ Claude limit checks run at most once every five minutes per profile. **Refresh**
 
 Open **Manage** for sign-in, limits, default, and rename actions. Each added account has a visible **Remove** button. Its confirmation explains any blockers and offers **Clear default** when needed. The host’s **Current CLI** entries explain why they cannot be removed. Account rows show identity, default status, and counts of current and pending agents.
 
+**Sign out** on an added account or a **Current CLI** entry deletes its sign-in on the host and keeps the account, its default setting and its agents. The signed-out card offers sign-in, so the same login or another one takes the same place, for example when an account's sign-in stops working. Agents on the account stop working until you sign in again, and signing out a **Current CLI** entry also signs that CLI out in the host's terminals. Gateways, linked profiles and API-key logins have no **Sign out**.
+
 ### Default for new agents
 
 A new Claude or Codex agent starts on its provider's default account. It starts on another signed-in account of the same provider only when the provider's own data shows the default would fail:
@@ -162,7 +164,7 @@ To keep the default binding, for example when one provider holds both work and p
 
 Limits come from the plugin's last reading, so creating an agent does not wait for a provider's limits. It does run the official sign-in check for the default, and for each further account it tries.
 
-Before signing in again, switch agents away from that profile. To remove a managed account, clear its default and all current or pending selections first. Removal asks for confirmation. **Archived agents retain their account binding for resume**; restore and switch them before removing the account. **Current CLI** accounts cannot be removed.
+Before signing in again on a signed-in account, switch agents away from that profile, or sign it out first: a signed-out account can be signed in while agents stay on it. To remove a managed account, clear its default and all current or pending selections first. Removal asks for confirmation. **Archived agents retain their account binding for resume**; restore and switch them before removing the account. **Current CLI** accounts cannot be removed.
 
 ### Start an agent on a chosen account
 

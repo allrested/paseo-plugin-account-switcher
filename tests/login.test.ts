@@ -141,6 +141,78 @@ it("says why a sign-in is refused while agents use the account, instead of blami
  expect(account.loginToken).toBeNull();expect(account.login??null).toBeNull();
 });
 
+const signedOut={identityKey:null,email:null,plan:null,authStatus:"needs_auth"};
+/** An agent that runs on the account. */
+async function agentOn(f:Awaited<ReturnType<typeof controllerFixture>>,accountId:string){
+ await f.controller.store.prepare("agent-on-it","codex",accountId);
+ await f.controller.store.change(state=>{const binding=state.bindings.find(b=>b.agentId==="agent-on-it")!;binding.currentAccountId=accountId;binding.launchAccountId=accountId;binding.pendingAccountId=null;});
+}
+/** The host's own Codex account, in a home under the fixture. */
+async function hostAccount(f:Awaited<ReturnType<typeof controllerFixture>>){
+ await f.controller.store.change(state=>{state.accounts.find(a=>a.id==="system-codex")!.home=state.sourceHomes.codex;});
+ return"system-codex";
+}
+
+it("starts a sign-in for a signed-out account while agents still use it",async()=>{
+ const f=await controllerFixture();await agentOn(f,f.account.id);
+ boundaries.probe.mockResolvedValueOnce(signedOut);
+ const session=await f.controller.startLogin(f.paseo,f.account.id);
+ expect(f.fake.start).toHaveBeenCalledTimes(1);
+ const state=await f.controller.store.read();
+ expect(state.accounts.find(a=>a.id===f.account.id)).toMatchObject({loginToken:session.id});
+ // The agent keeps the account, and the new sign-in takes the old one's place under it.
+ expect(state.bindings.find(b=>b.agentId==="agent-on-it")).toMatchObject({currentAccountId:f.account.id});
+});
+
+it("signs the host's own CLI account in once it is signed out, in the host's home",async()=>{
+ const f=await controllerFixture(),id=await hostAccount(f);await agentOn(f,id);
+ boundaries.probe.mockResolvedValueOnce(signedOut);
+ const session=await f.controller.startLogin(f.paseo,id);
+ expect(f.fake.calls[0]).toMatchObject({args:["app-server","--stdio"],cwd:join(f.root,"login",id)});
+ expect(f.fake.calls[0].env.CODEX_HOME).toBe(join(f.root,"source-codex"));
+ f.fake.data(initialize);f.fake.data(device);f.fake.data(done);
+ await vi.waitFor(async()=>expect(await f.controller.getLoginStatus(id,session.id)).toMatchObject({status:"complete"}));
+ expect((await f.controller.store.read()).accounts.find(a=>a.id===id)).toMatchObject({loginToken:null,login:null,authStatus:"ready",email:"fixture@example.test"});
+});
+
+it.each([["ready","Sign out of this account first."],["error","Sign out of this account first."],
+ // An API-key login has no Sign out to point at.
+ ["unknown","This account is not signed in with a subscription sign-in."]] as const)("refuses to sign in over the host's CLI account while its sign-in is %s",async(authStatus,message)=>{
+ const f=await controllerFixture(),id=await hostAccount(f);
+ // The saved status says signed out; the CLI, asked now, does not.
+ await f.controller.store.change(state=>{state.accounts.find(a=>a.id===id)!.authStatus="needs_auth";});
+ boundaries.probe.mockResolvedValueOnce({identityKey:null,email:null,plan:null,authStatus});
+ await expect(f.controller.startLogin(f.paseo,id)).rejects.toThrow(message);
+ expect(f.fake.createProcess).not.toHaveBeenCalled();
+ const account=(await f.controller.store.read()).accounts.find(a=>a.id===id)!;
+ expect(account.loginToken).toBeNull();expect(account.login??null).toBeNull();
+});
+
+it("refuses to sign in on a host that is set up for a gateway",async()=>{
+ const f=await controllerFixture();
+ await f.controller.store.change(state=>{const host=state.accounts.find(a=>a.id==="system-claude")!;host.baseUrl="https://gateway.example.test";host.authStatus="ready";});
+ await expect(f.controller.startLogin(f.paseo,"system-claude")).rejects.toThrow(/^Add a separate account for isolated sign-in\.$/);
+ expect(f.fake.createProcess).not.toHaveBeenCalled();expect(boundaries.probe).not.toHaveBeenCalled();
+});
+
+it("runs Claude's sign-in for the host's own account in the host's configuration",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"account-browser-login-"));roots.push(root);
+ const store=new AccountStore(root),configuration=join(root,"host-claude");await store.initialize({claude:configuration,codex:join(root,"source-codex")});
+ // The host's own command arguments are the host's business: the rules that keep an added profile isolated do not apply.
+ await store.change(state=>{state.commands={claude:[process.execPath,"--settings",join(root,"no-such-settings.json")],codex:[process.execPath]};state.sourceEnvironment.claude={CLAUDE_CONFIG_DIR:configuration};});
+ const registry=await store.read(),host=registry.accounts.find(a=>a.id==="system-claude")!;
+ const fake=transport(),sessions=new LoginSessions({createProcess:fake.createProcess,finish:vi.fn(async()=>true)});closers.push(()=>sessions.close());
+ await sessions.start(host,registry,root,"attempt-one");
+ expect(fake.calls[0]).toMatchObject({args:["auth","login","--claudeai"],cwd:join(root,"login","system-claude")});
+ expect(fake.calls[0].env.CLAUDE_CONFIG_DIR).toBe(configuration);
+ // Only an account with a sign-in of its own is signed in here.
+ for(const other of [{...host,baseUrl:"https://gateway.example.test"},{...host,id:"gateway-one",source:"gateway" as const},{...host,id:"linked-one",source:"linked" as const}])
+  await expect(sessions.start(other,registry,root,"attempt-two")).rejects.toThrow(/^Add a separate account for isolated sign-in\.$/);
+ // A daemon started from an agent's session has that agent's profile as the host's home: its card signs it in.
+ await expect(sessions.start({...host,home:join(root,"accounts","added-one","claude")},registry,root,"attempt-two")).rejects.toThrow(/^This host’s CLI runs on an added account’s profile\. Use that account’s card\.$/);
+ expect(fake.createProcess).toHaveBeenCalledTimes(1);
+});
+
 it("preserves the login reservation if shutdown cannot be confirmed during startup",async()=>{
  const f=await controllerFixture();f.fake.write.mockImplementation(()=>{throw new Error("fixture startup failure");});f.fake.stop.mockRejectedValue(new Error("fixture shutdown unconfirmed"));
  await expect(f.controller.startLogin(f.paseo,f.account.id)).rejects.toThrow();

@@ -72,6 +72,8 @@ export type Account = z.infer<typeof AccountSchema>;
 export const isHostGateway = (account: Pick<Account, "source" | "baseUrl">): boolean => account.source === "system" && Boolean(account.baseUrl);
 /** An added gateway or a host gateway. Neither has a sign-in to check or subscription limits to read. */
 export const isGateway = (account: Pick<Account, "source" | "baseUrl">): boolean => account.source === "gateway" || isHostGateway(account);
+/** An account with a provider sign-in of its own, which the provider CLI can delete and replace: an added account, or the host's CLI account unless the host is set up for a gateway. */
+export const hasSignIn = (account: Pick<Account, "source" | "baseUrl">): boolean => account.source === "managed" || account.source === "system" && !isHostGateway(account);
 export const BindingSchema = z.object({
   agentId: z.string(), provider: ProviderSchema,
   currentAccountId: z.string().nullable(), pendingAccountId: z.string().nullable(),
@@ -174,6 +176,8 @@ export const getLoginStatus = defineRpc({ name: "auth.status", input: AccountId.
 export const submitLoginCode = defineRpc({ name: "auth.submit-code", input: AccountId.extend({ sessionId: z.string().min(1), code: z.string().trim().min(1).max(2048) }), output: LoginSessionSchema });
 export const checkLogin = defineRpc({ name: "auth.check", input: AccountId, output: AccountSchema });
 export const cancelLogin = defineRpc({ name: "auth.cancel", input: AccountId.extend({ sessionId: z.string().min(1).optional() }), output: AccountSchema });
+// Deletes the account's sign-in with the provider CLI's own command. The account, its default and its agents stay as they are.
+export const signOut = defineRpc({ name: "auth.sign-out", input: AccountId, output: AccountSchema });
 export const prepareSwitch = defineRpc({ name: "switch.prepare", input: z.object({ agentId: z.string().min(1), accountId: z.string().nullable() }), output: BindingSchema });
 // `accountId`: the selection the caller saw; the switch is refused when another client changed it since.
 export const applySwitch = defineRpc({ name: "switch.apply", input: z.object({ agentId: z.string().min(1), accountId: z.string().min(1).optional() }), output: BindingSchema });

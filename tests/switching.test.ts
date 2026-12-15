@@ -257,6 +257,20 @@ describe("a new agent's account when the default would fail",()=>{
   const full=makeService(store,{usage:async()=>[reading("system-claude",0),reading(sub.id,100)]});
   await expect(full.bindNewAgent("sub-full","claude")).resolves.toMatchObject({accountId:sub.id});
  });
+ it("starts a new agent on a subscription while the host account that stands in for a default is signing in",async()=>{
+  const root=await mkdtemp(join(tmpdir(),"switch-host-sign-in-"));roots.push(root);
+  const store=new AccountStore(root);await store.initialize({claude:join(root,"claude"),codex:join(root,"codex")});
+  const sub=await store.add("claude","Subscription");
+  await store.change(r=>{r.integration.enabled=true;r.integration.providers=["claude"];r.preferHeadroom=true;for(const a of r.accounts)a.authStatus="ready";
+   const host=r.accounts.find(a=>a.id==="system-claude")!;host.authStatus="needs_auth";host.loginToken="attempt-one";host.login={sessionId:"attempt-one",mode:"browser"};});
+  // As the controller's check does, this one refuses an account whose sign-in is open.
+  const checkAccount=async(id:string)=>{const account=(await store.read()).accounts.find(a=>a.id===id)!;if(account.loginToken)throw new Error("Finish signing in, then click “Check sign-in”.");return{authStatus:account.authStatus};};
+  // Without readings the stand-in leads the order, so it has to be passed over, not checked.
+  await expect(makeService(store,{checkAccount,usage:async()=>[]}).bindNewAgent("during-sign-in","claude")).resolves.toMatchObject({accountId:sub.id});
+  // A default the user chose is binding while it signs in.
+  await store.change(r=>{r.defaults.claude="system-claude";});
+  await expect(makeService(store,{checkAccount,usage:async()=>[]}).bindNewAgent("on-the-default","claude")).rejects.toThrow(/^Default account sign-in is still in progress\.$/);
+ });
  it("starts on the account with the most room when the default's limit is used up",async()=>{
   const {store,target,spare}=await pool();
   const service=makeService(store,{usage:async()=>[snapshot(target.id,100),snapshot("system-codex",70),snapshot(spare.id,20)]});

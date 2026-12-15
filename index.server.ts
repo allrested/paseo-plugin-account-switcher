@@ -98,6 +98,7 @@ export default function contribute(server:PluginServerContext){
  server.handle(rpc.submitLoginCode,async({accountId,sessionId,code})=>controller.submitLoginCode(accountId,sessionId,code));
  server.handle(rpc.checkLogin,async({accountId},{paseo})=>{await controller.ensureRuntime(paseo);return controller.finishLogin(accountId);});
  server.handle(rpc.cancelLogin,async({accountId,sessionId},{paseo})=>{await controller.ensureRuntime(paseo);return controller.cancelLogin(paseo,accountId,sessionId);});
+ server.handle(rpc.signOut,async({accountId},{paseo})=>{await controller.ensureRuntime(paseo);return controller.signOut(accountId);});
  server.handle(rpc.prepareSwitch,async({agentId,accountId},{paseo})=>{await controller.ensureRuntime(paseo);return controller.switcher(paseo).prepare(agentId,accountId);});
  server.handle(rpc.applySwitch,async({agentId,accountId},{paseo})=>{
   await controller.ensureRuntime(paseo);

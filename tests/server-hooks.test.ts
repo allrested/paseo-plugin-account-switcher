@@ -725,3 +725,20 @@ describe("the agents that hold an account", () => {
     } finally { delete registry.defaults; }
   });
 });
+
+describe("signing an account out", () => {
+  it("auth.sign-out returns the account the controller signed out", async () => {
+    const instance = controller.instance as typeof controller.instance & { signOut?: unknown };
+    const account = { id: "work", provider: "codex", label: "Work", source: "managed", email: null, plan: null, authStatus: "needs_auth", createdAt: "2026-12-14T00:00:00.000Z" };
+    const signOut = vi.fn(async (_accountId: string) => account);
+    instance.signOut = signOut;
+    controller.instance.ensureRuntime.mockClear();
+    try {
+      const { handlers } = startAll(), paseo = {};
+      await expect(handlers.get("auth.sign-out")!({ accountId: "work" }, { paseo })).resolves.toEqual(account);
+      expect(signOut).toHaveBeenCalledWith("work");
+      // The registry's CLI commands are discovered before the CLI is run.
+      expect(controller.instance.ensureRuntime).toHaveBeenCalledWith(paseo);
+    } finally { delete instance.signOut; }
+  });
+});

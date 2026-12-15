@@ -1,8 +1,8 @@
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
-import type { LoginSession } from "../shared/contracts";
+import { hasSignIn, type LoginSession } from "../shared/contracts";
 import type { Registry, StoredAccount } from "./store";
-import { accountCommand, accountEnvironment } from "./auth";
+import { accountCommand, accountEnvironment, assertHostHome } from "./auth";
 import { assertManagedCommand, prepareProfile } from "./profiles";
 import { createLoginProcess, type CreateLoginProcess, type LoginProcess } from "./login-process";
 
@@ -39,11 +39,16 @@ export class LoginSessions {
   constructor(private readonly dependencies: LoginDependencies) {}
   async start(account: StoredAccount, registry: Registry, root: string, sessionId: string, mode: "device" | "browser" = "device", beforeLaunch?: () => Promise<void>): Promise<LoginSession> {
     if (this.disposed) throw new Error("Account sign-in is shutting down. Try again shortly.");
-    if (account.source !== "managed") throw new Error("Add a separate account for isolated sign-in.");
+    if (!hasSignIn(account)) throw new Error("Add a separate account for isolated sign-in.");
+    assertHostHome(account, root);
     const command = accountCommand(registry, account.provider);
-    await assertManagedCommand(account.provider, command.slice(1));
-    if (!(await lstat(account.home)).isDirectory() || await realpath(account.home) !== join(await realpath(root), "accounts", account.id, account.provider)) throw new Error("The isolated account profile is missing or redirected.");
-    await prepareProfile({ provider: account.provider, home: account.home, sourceHome: registry.sourceHomes[account.provider], sourceEnvironment: registry.sourceEnvironment[account.provider] });
+    // The host's CLI account signs in where its CLI keeps its sign-in already, with the host's own arguments. Only an
+    // added account has a profile to keep isolated and to prepare.
+    if (account.source === "managed") {
+      await assertManagedCommand(account.provider, command.slice(1));
+      if (!(await lstat(account.home)).isDirectory() || await realpath(account.home) !== join(await realpath(root), "accounts", account.id, account.provider)) throw new Error("The isolated account profile is missing or redirected.");
+      await prepareProfile({ provider: account.provider, home: account.home, sourceHome: registry.sourceHomes[account.provider], sourceEnvironment: registry.sourceEnvironment[account.provider] });
+    }
     const cwd = join(root, "login", account.id); await mkdir(cwd, { recursive: true, mode: 0o700 });
     if (this.disposed) throw new Error("Account sign-in is shutting down. Try again shortly.");
     const duration = Math.min(this.dependencies.timeoutMs ?? 15 * 60_000, 15 * 60_000);

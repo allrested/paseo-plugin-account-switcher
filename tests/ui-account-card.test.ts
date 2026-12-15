@@ -133,3 +133,60 @@ describe("agents on an account being removed",()=>{
     expect(text(render())).toContain("Busy one: Busy. Try again when it finishes.");
   });
 });
+
+describe("signing an account out",()=>{
+  // The confirmation's own button; the card's button that opens it reads the same.
+  const confirm=(tree:unknown)=>elements(tree).find(e=>e.type===Button&&e.props.children==="Sign out"&&(e.props as {variant?:string}).variant==="danger")!;
+  it("signs out after a confirmation that says what stops",async()=>{
+    const {render,props}=mount();
+    Object.assign(props.state,{bindings:[{agentId:"a",currentAccountId:"work",pendingAccountId:null},{agentId:"b",currentAccountId:"work",pendingAccountId:null},{agentId:"c",currentAccountId:"other",pendingAccountId:null}]});
+    button(render(),"Sign out of Work").props.onPress!();
+    expect(text(render())).toContain("2 agents use this account and stop working until you sign in again.");
+    button(render(),"Cancel").props.onPress!();
+    expect(confirm(render())).toBeUndefined();
+    expect(fixture.rpc).not.toHaveBeenCalled();
+    button(render(),"Sign out of Work").props.onPress!();
+    confirm(render()).props.onPress!();
+    await Promise.all(fixture.runs);
+    expect(fixture.rpc).toHaveBeenCalledExactlyOnceWith("auth.sign-out",{accountId:"work"});
+    expect(confirm(render())).toBeUndefined();
+  });
+  it("keeps the confirmation open when the sign-out fails",async()=>{
+    const {render}=mount();
+    fixture.rpc.mockImplementation(async(name:string)=>{if(name==="auth.sign-out")throw new Error("Could not sign out with the Claude Code CLI. Try again.");return{};});
+    button(render(),"Sign out of Work").props.onPress!();
+    confirm(render()).props.onPress!();
+    await Promise.allSettled(fixture.runs);
+    expect(confirm(render())).toBeDefined();
+  });
+  it.each([
+    ["a gateway",{source:"gateway",baseUrl:"https://gateway.example.test"}],
+    ["a linked profile",{source:"linked"}],
+    ["a host set up for a gateway",{source:"system",baseUrl:"https://gateway.example.test"}],
+    ["an API-key login",{authStatus:"unknown"}],
+    ["an account that is signed out",{authStatus:"needs_auth"}],
+    ["an account that is signing in",{login:{sessionId:"login",mode:"browser"}}],
+  ] as const)("has no sign-out for %s",(_name,change)=>{
+    const {render,props}=mount();Object.assign(props.account,change);
+    expect(button(render(),"Manage Work")).toBeDefined();
+    expect(button(render(),"Sign out of Work")).toBeUndefined();
+  });
+  it("lets the host's CLI card sign out while signed in, and sign in here once signed out",async()=>{
+    const {render,props}=mount(false,"system");Object.assign(props.account,{provider:"codex"});
+    expect(button(render(),"Remove Work")).toBeUndefined();
+    button(render(),"Sign out of Work").props.onPress!();
+    expect(text(render())).toContain("This signs Codex out on this host, in its terminals too.");
+    expect(text(render())).toContain("Agents that run on this host’s CLI sign-in stop working until you sign in again.");
+    button(render(),"Cancel").props.onPress!();
+    // Limits that ask for a new sign-in do not replace the host's sign-in while the CLI still has one.
+    Object.assign(props,{snapshot:{status:"needs_auth"}});
+    expect(button(render(),"Sign in with code")).toBeUndefined();
+    Object.assign(props,{snapshot:undefined});props.account.authStatus="needs_auth";
+    expect(button(render(),"Sign out of Work")).toBeUndefined();
+    fixture.rpc.mockResolvedValue({id:"session"});
+    button(render(),"Sign in with code").props.onPress!();
+    await Promise.all(fixture.runs);
+    expect(fixture.rpc).toHaveBeenCalledExactlyOnceWith("auth.start",{accountId:"work",mode:"device"});
+    expect(props.onStarted).toHaveBeenCalledWith(props.account,{id:"session"});
+  });
+});
