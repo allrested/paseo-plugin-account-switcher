@@ -9,7 +9,7 @@ import { registerPaseoUsage } from "./server/paseo-usage";
 import { profileEnv } from "./server/session-env";
 import { accountFrom, boundAccount, type Registry } from "./server/store";
 import { SwitchRefusal } from "./server/switching";
-import { agentBusy, listHolders, releaseHolders, type HolderDeps } from "./server/holders";
+import { agentAsleep, agentBusy, listHolders, rebindAsleep, releaseHolders, type HolderDeps } from "./server/holders";
 import { appendAccountNote, appendFailoverRow } from "./server/timeline";
 import { FAILOVER_KIND, type FailoverRow } from "./shared/failover";
 import type { AccountNote } from "./shared/timeline";
@@ -74,7 +74,11 @@ export default function contribute(server:PluginServerContext){
    const state=await controller.store.read(), accounts=[accountFrom(state,from),accountFrom(state,to)];
    if(from===to||accounts.some(a=>a.provider!=="claude"||rpc.isGateway(a)))throw new Error("Choose two different Claude subscriptions.");
    try{
-     await controller.switcher(paseo).switchTo(agentId,to,from);
+     // An agent with no CLI running has none to relaunch on the other subscription: its next launch reads the binding.
+     const found=await paseo.agents.ref(agentId).refresh();
+     if(found&&found.agent.provider==="claude"&&agentAsleep(found.agent)){
+       if(!await rebindAsleep(controller.store,agentId,"claude",to,from))throw new SwitchRefusal("The agent's account or selection changed.");
+     }else await controller.switcher(paseo).switchTo(agentId,to,from);
      return {moved:true, detail:"Moved"};
    }catch(error){
      return {moved:false, detail:error instanceof SwitchRefusal?error.message:"Could not move this agent. Check its current selection and account status."};
@@ -83,7 +87,7 @@ export default function contribute(server:PluginServerContext){
  server.handle(rpc.renameAccount,async({accountId,label})=>{await controller.ready;return controller.store.change(r=>{const a=accountFrom(r,accountId);a.label=label;return rpc.AccountSchema.parse(a);});});
  server.handle(rpc.removeAccount,async({accountId},{paseo})=>{await controller.remove(accountId,paseo);return{};});
  const holderDeps=(paseo:PaseoApi):HolderDeps=>({store:controller.store,switchTo:(agentId,to,from)=>controller.switcher(paseo).switchTo(agentId,to,from),
-  inspect:async id=>{const found=await paseo.agents.ref(id).refresh();if(!found)return null;const a=found.agent;return{title:a.title??null,busy:agentBusy(a),archived:!!a.archivedAt};}});
+  inspect:async id=>{const found=await paseo.agents.ref(id).refresh();if(!found)return null;const a=found.agent;return{title:a.title??null,busy:agentBusy(a),archived:!!a.archivedAt,closed:a.status==="closed"};}});
  server.handle(rpc.accountHolders,async({accountId},{paseo})=>{await controller.ensureRuntime(paseo);return listHolders(holderDeps(paseo),accountId);});
  server.handle(rpc.releaseAccount,async({accountId},{paseo})=>{
   await controller.ensureRuntime(paseo);

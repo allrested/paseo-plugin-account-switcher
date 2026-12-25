@@ -38,7 +38,7 @@ function deepText(tree:unknown){return deep(tree).flatMap(e=>[e.props.children].
 function text(tree:unknown){return elements(tree).flatMap(e=>[e.props.children].flat()).filter(c=>typeof c==="string").join(" ");}
 const account:Account={id:"work",provider:"claude",source:"managed",label:"Work",email:null,plan:null,authStatus:"ready",createdAt:"2026-11-06",login:null};
 function mount(compact=false,source:Account["source"]="managed"){
-  const state={defaults:{claude:"work",codex:null},bindings:[]} as unknown as AccountState;
+  const state={defaults:{claude:"work",codex:null},bindings:[],accounts:[]} as unknown as AccountState;
   const props={account:{...account,source},state,snapshot:undefined,checksOff:false,now:Date.now(),theme:{colors:{}},layout:{compact},host:{id:"host"},onChanged:vi.fn(),onStarted:vi.fn(),onResume:vi.fn()};
   const render=()=>{fixture.render();return AccountCard(props as never);};
   return {render,props};
@@ -102,7 +102,7 @@ describe("agents on an account being removed",()=>{
   const standup={agentId:"a",title:"Stand-up notes",role:"current",state:"idle"};
   function mountHeld(defaultId:string|null){
     const m=mount();
-    Object.assign(m.props.state,{defaults:{claude:defaultId,codex:null},accounts:[m.props.account,main]});
+    Object.assign(m.props.state,{defaults:{claude:defaultId,codex:null},accounts:[{...account,id:"system-claude",source:"system",label:"Current CLI · Claude"},m.props.account,main]});
     return m;
   }
   it("lists holders and moves them to the default",async()=>{
@@ -114,6 +114,13 @@ describe("agents on an account being removed",()=>{
     expect(text(tree)).toContain("running on it");
     expect(button(tree,"Remove account").props.disabled).toBe(true);
     button(tree,"Move to Main").props.onPress!();await Promise.all(fixture.runs);
+    expect(fixture.rpc).toHaveBeenCalledWith("accounts.release",{accountId:"work"});
+  });
+  it("moves them to the host's CLI account when the provider has no default",async()=>{
+    const {render}=mountHeld(null);
+    fixture.rpc.mockImplementation(async(name:string)=>name==="accounts.holders"?[standup]:[]);
+    button(render(),"Remove Work").props.onPress!();await flush();
+    button(render(),"Move to Current CLI · Claude").props.onPress!();await Promise.all(fixture.runs);
     expect(fixture.rpc).toHaveBeenCalledWith("accounts.release",{accountId:"work"});
   });
   it("hides the move when the account is the default",async()=>{

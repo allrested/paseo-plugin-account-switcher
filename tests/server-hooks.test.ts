@@ -712,6 +712,12 @@ describe("the agents that hold an account", () => {
       { agentId: "agent-1", title: "Stand-up notes", role: "current", state: "idle" },
     ]);
   });
+  it("accounts.holders tells a closed agent from an idle one", async () => {
+    const { handlers } = startAll(), { paseo } = paseoRecorder({ ...idle, status: "closed" });
+    await expect(handlers.get("accounts.holders")!({ accountId: "work" }, { paseo })).resolves.toEqual([
+      { agentId: "agent-1", title: "Stand-up notes", role: "current", state: "closed" },
+    ]);
+  });
   it("accounts.release moves holders to the default through the switch service", async () => {
     const registry = controller.registry as typeof controller.registry & { defaults?: unknown };
     registry.defaults = { claude: null, codex: "second" };
@@ -723,6 +729,40 @@ describe("the agents that hold an account", () => {
       ]);
       expect(controller.switchTo).toHaveBeenCalledWith("agent-1", "second", "work");
     } finally { delete registry.defaults; }
+  });
+});
+
+describe("moving a subscription's agents", () => {
+  const accounts = ["system-claude", "team"].map(id => ({ id, label: id, source: id === "team" ? "managed" : "system", provider: "claude", home: `/profiles/${id}`, authStatus: "ready", loginToken: null }));
+  const sleeper = () => ({ agentId: "sleeper", provider: "claude", currentAccountId: "team", launchAccountId: "team", pendingAccountId: null, status: "ready", error: null, launchToken: null });
+  async function move(agent: Record<string, unknown>, bound: Record<string, unknown> = sleeper()) {
+    const { accounts: before, bindings } = controller.registry;
+    controller.registry.accounts = [...before, ...accounts] as never;
+    controller.registry.bindings = [...bindings, bound] as never;
+    controller.switchTo.mockClear();
+    try {
+      const { handlers } = startAll(), { paseo } = paseoRecorder({ provider: "claude", pendingPermissions: [], ...agent });
+      const result = await handlers.get("claude.move-idle")!({ agentId: "sleeper", from: "team", to: "system-claude" }, { paseo });
+      return { result, binding: controller.registry.bindings.find(b => b.agentId === "sleeper") };
+    } finally { controller.registry.accounts = before; controller.registry.bindings = bindings; }
+  }
+  // Reloading such an agent starts a CLI only to change its account; its next launch reads the binding anyway.
+  it.each([["an archived", { status: "closed", archivedAt: "2026-12-01T00:00:00Z" }], ["a closed", { status: "closed", archivedAt: null }]])(
+    "claude.move-idle binds %s agent to the other subscription without relaunching it", async (_, agent) => {
+    const { result, binding } = await move(agent);
+    expect(result).toEqual({ moved: true, detail: "Moved" });
+    expect(controller.switchTo).not.toHaveBeenCalled();
+    expect(binding).toMatchObject({ currentAccountId: "system-claude", launchAccountId: "system-claude", pendingAccountId: null, status: "ready" });
+  });
+  it("claude.move-idle switches an agent whose CLI runs", async () => {
+    const { result } = await move({ status: "idle", archivedAt: null });
+    expect(result).toEqual({ moved: true, detail: "Moved" });
+    expect(controller.switchTo).toHaveBeenCalledWith("sleeper", "system-claude", "team");
+  });
+  it("claude.move-idle leaves a closed agent that has another account selected", async () => {
+    const { result, binding } = await move({ status: "closed", archivedAt: null }, { ...sleeper(), pendingAccountId: "system-claude" });
+    expect(result).toEqual({ moved: false, detail: "The agent's account or selection changed." });
+    expect(binding).toMatchObject({ currentAccountId: "team", pendingAccountId: "system-claude" });
   });
 });
 
