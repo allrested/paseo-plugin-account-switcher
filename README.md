@@ -28,7 +28,7 @@ Open **Accounts → Claude** on the host that runs your agents.
 - **Find local profiles** lists compatible `~/.claude-*` directories. Link a profile and press **Check sign-in**. Claude uses its existing secure-storage namespace with the same session history as your other Paseo agents. Removing the link preserves the original directory and login.
 - **Import as gateway.** **Find local profiles** also lists Paseo's own custom Claude providers that carry a gateway address and a bearer token in their settings, each with **Import as gateway**. Importing adds the gateway with that address and token; the provider entry in Paseo's settings stays as it is, including its model list. Such a profile cannot be linked as a subscription: it has no Claude sign-in to check.
 - **Prefer the most available subscription** picks the Claude subscription with the most remaining quota in its tightest account-wide window. Fresh readings take precedence. A tie favors the default, or Current CLI when no default is set. Explicit account choices take precedence over balancing.
-- **Move idle agents** takes a source and destination subscription. It reports each agent’s outcome and skips busy agents and pending selections. Gateways require an explicit choice for each agent and stay outside subscription usage checks, bulk moves, and automatic failover.
+- **Move idle agents** takes a source and destination subscription. It reports each agent’s outcome and skips busy agents and pending selections. An archived agent, or one whose session is closed, is bound to the destination without a relaunch, and its next launch starts there. Gateways require an explicit choice for each agent and stay outside subscription usage checks, bulk moves, and automatic failover.
 
 ### A host whose Claude is a gateway
 
@@ -164,7 +164,7 @@ To keep the default binding, for example when one provider holds both work and p
 
 Limits come from the plugin's last reading, so creating an agent does not wait for a provider's limits. It does run the official sign-in check for the default, and for each further account it tries.
 
-Before signing in again on a signed-in account, switch agents away from that profile, or sign it out first: a signed-out account can be signed in while agents stay on it. To remove a managed account, clear its default and all current or pending selections first. Removal asks for confirmation. **Archived agents retain their account binding for resume**; restore and switch them before removing the account. **Current CLI** accounts cannot be removed.
+Before signing in again on a signed-in account, switch agents away from that profile, or sign it out first: a signed-out account can be signed in while agents stay on it. To remove a managed account, clear its default and all current or pending selections first. Removal asks for confirmation and lists the agents still on the account. **Archived agents retain their account binding for resume**, so they are listed too. **Move to** moves them all to the provider default, or with no default to **Current CLI**: idle agents switch, and archived and closed agents are bound to that account with no relaunch. Busy agents can be moved once they finish. **Current CLI** accounts cannot be removed.
 
 ### Start an agent on a chosen account
 

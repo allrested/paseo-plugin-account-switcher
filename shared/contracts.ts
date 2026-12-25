@@ -159,14 +159,20 @@ export const moveIdleAgent = defineRpc({ name: "claude.move-idle", input: z.obje
 export const renameAccount = defineRpc({ name: "accounts.rename", input: AccountId.extend({ label: z.string().trim().min(1).max(80) }), output: AccountSchema });
 export const removeAccount = defineRpc({ name: "accounts.remove", input: AccountId, output: Empty });
 export const HolderSchema = z.object({ agentId: z.string(), title: z.string().nullable(),
-  role: z.enum(["current", "pending", "launching"]), state: z.enum(["idle", "busy", "archived", "missing", "unknown"]) });
+  role: z.enum(["current", "pending", "launching"]), state: z.enum(["idle", "busy", "archived", "closed", "missing", "unknown"]) });
 export type Holder = z.infer<typeof HolderSchema>;
 // The agents whose binding names the account: running on it, selected next, or launching on it.
 export const accountHolders = defineRpc({ name: "accounts.holders", input: AccountId, output: z.array(HolderSchema) });
 export const ReleaseResultSchema = z.object({ agentId: z.string(), title: z.string().nullable(),
   outcome: z.enum(["moved", "cleared", "skipped"]), detail: z.string().nullable() });
 export type ReleaseResult = z.infer<typeof ReleaseResultSchema>;
-// Moves the account's agents to the provider default so the account can be removed.
+/** Where the agents of an account being removed move to: the provider default, or with no default the host's CLI
+ * account, where an agent with no account of its own runs. Null when that is the account itself. */
+export function releaseTarget(state: { accounts: Pick<Account, "id" | "provider" | "source">[]; defaults: Record<Provider, string | null> }, account: Pick<Account, "id" | "provider">): string | null {
+  const target = state.defaults[account.provider] ?? state.accounts.find(a => a.source === "system" && a.provider === account.provider)?.id ?? null;
+  return target === account.id ? null : target;
+}
+// Moves the account's agents to that target so the account can be removed.
 export const releaseAccount = defineRpc({ name: "accounts.release", input: AccountId, output: z.array(ReleaseResultSchema) });
 export const setDefaultAccount = defineRpc({ name: "accounts.default", input: z.object({ provider: ProviderSchema, accountId: z.string().nullable() }), output: Empty });
 export const setFallback = defineRpc({ name: "accounts.fallback", input: z.object({ provider: ProviderSchema, enabled: z.boolean() }), output: Empty });
