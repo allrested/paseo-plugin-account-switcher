@@ -186,3 +186,58 @@ it("does not take a check from before the sign-out as its result",async()=>{
  await expect(result).resolves.toMatchObject({authStatus:"needs_auth"});
  expect(await stored(f,f.account.id)).toMatchObject({authStatus:"needs_auth",identityKey:null});
 });
+
+// A CLI started under the old sign-in keeps it in memory, so the plugin restarts the chats on the account; this is the signal.
+it("tells its listeners when an account is signed in again, and not when it is signed out or unchanged",async()=>{
+ const f=await fixture(),id="system-codex",changed=vi.fn();
+ await f.controller.checkAccount(id);
+ const remove=f.controller.onSignIn(changed);
+ await f.controller.checkAccount(id);
+ expect(changed).not.toHaveBeenCalled();
+ boundaries.probe.mockResolvedValue(signedOut);
+ await f.controller.signOut(id);
+ expect(changed).not.toHaveBeenCalled();
+ // The same login again: the CLI of a chat still holds the deleted sign-in.
+ boundaries.probe.mockResolvedValue(signedIn);
+ await f.controller.checkAccount(id);
+ expect(changed).toHaveBeenCalledExactlyOnceWith(id);
+ // Another login takes its place.
+ boundaries.probe.mockResolvedValue({...signedIn,identityKey:"other-account"});
+ await f.controller.checkAccount(id);
+ expect(changed).toHaveBeenCalledTimes(2);
+ remove();
+ boundaries.probe.mockResolvedValue(signedIn);
+ await f.controller.checkAccount(id);
+ expect(changed).toHaveBeenCalledTimes(2);
+});
+// Claude Code reads its sign-in again on its own, and its idle accounts pass through signed-out when a token is renewed.
+it("does not report a Claude account that is signed in again",async()=>{
+ const f=await fixture("claude"),changed=vi.fn();
+ f.controller.onSignIn(changed);
+ boundaries.probe.mockResolvedValue(signedOut);
+ await f.controller.checkAccount(f.account.id);
+ boundaries.probe.mockResolvedValue(signedIn);
+ await f.controller.checkAccount(f.account.id);
+ expect(await stored(f,f.account.id)).toMatchObject({authStatus:"ready"});
+ expect(changed).not.toHaveBeenCalled();
+});
+
+// The UI offers no Sign out for a key, and the CLI's sign-out would delete a Codex key stored in its profile.
+it("refuses to sign out an API key account",async()=>{
+ const f=await fixture();
+ await f.controller.store.change(state=>{state.accounts.find(a=>a.id===f.account.id)!.kind="apiKey";});
+ await expect(f.controller.signOut(f.account.id)).rejects.toThrow("An API key has no sign-in. Use Replace key instead.");
+ expect(boundaries.exec).not.toHaveBeenCalled();
+});
+
+// A recovery leaves the profile it replaced on disk, signed in, for the chats still running on it.
+it("signs out the profiles an account's earlier sign-ins were recovered from",async()=>{
+ const f=await fixture(),revision="00000000-0000-4000-8000-000000000001",recovered=join(f.root,"accounts",f.account.id,"login-"+revision,"codex");
+ await mkdir(recovered,{recursive:true});
+ await f.controller.store.change(state=>{const account=state.accounts.find(a=>a.id===f.account.id)!;account.profileRevision=revision;account.home=recovered;account.retiredRevisions=[null];});
+ boundaries.probe.mockResolvedValue(signedOut);
+ await expect(f.controller.signOut(f.account.id)).resolves.toMatchObject({authStatus:"needs_auth"});
+ const homes=boundaries.exec.mock.calls.map(call=>(call[2].env as NodeJS.ProcessEnv).CODEX_HOME);
+ expect(homes.sort()).toEqual([f.home,recovered].sort());
+ expect(boundaries.exec.mock.calls.every(call=>call[1].join(" ")==="logout")).toBe(true);
+});

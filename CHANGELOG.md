@@ -15,6 +15,54 @@
 - A gateway's usage reader is not held to the five-minute Claude request interval of 0.11.5: **Refresh** reads it at once, a visible list reads it every minute, and the gateway's own retry delay still applies.
 - Removing an account names the agents still on it, with whether each runs on it, has it selected next, is archived, closed or busy. **Move to <account>** moves them all to the provider default, or with no default to the host's **Current CLI** account: idle agents switch, a selection of the account by an agent on another one is cleared, and archived and closed agents are bound to that account with no relaunch, so their next launch starts on it. This covers agents whose launch on the account was never confirmed, such as those a failed switch or a turned-off **Account switching** left. Busy agents and agents still starting are listed with the reason and can be moved once they finish.
 - **Sign out** on the card of an added account, and of the host's **Current CLI** account, deletes its sign-in with the provider CLI's own command, after a confirmation that says agents on it stop working until the next sign-in. The account, its default setting and its agents stay, and the signed-out card offers sign-in, so the same login or another one takes the same place. Agents on an account do not block its sign-out, and a signed-out account can be signed in while agents are still on it. Gateways, linked profiles and API-key logins have no **Sign out**.
+- Chats keep working after their account is signed out and signed in again, with the same login or another one. A provider CLI reads its sign-in when it starts, and Codex then answers every message with "Your access token could not be refreshed because you have since logged out or signed in to another account", so until now only a new agent worked. When a check finds a Codex account signed in again, the idle chats still running on the previous sign-in are restarted, with their history and account; Claude Code reads a new sign-in on its own. A chat whose turn fails on a refused sign-in while its account is signed in is restarted, gets the line *Restarted on <account>: its sign-in changed.*, and is asked to continue, once in ten minutes per chat. This covers the host's **Current CLI** accounts, whose agents have no account binding, and accounts recovered through upstream's sign-in recovery, where an idle chat no longer needs **Restart on this account**.
+
+### Changed in the allrested fork
+
+- Based on upstream 0.14.0: API keys as a paid reserve, sign-in recovery for an account that agents still use, and the starting-account choice for a new chat (see the releases below).
+- Signing in again on an added account that agents still use follows upstream's recovery when the plugin knows who signed it in before, or for a signed-out Claude profile from before that was recorded: the sign-in runs in a separate profile and replaces the old one only for the same user and organization, or after you confirm the account. The fork's direct sign-in stays for the host's **Current CLI** account and for a signed-out account with no such record, where any login can take its place. **Sign out** says which of the two applies, and also signs out the profiles an account's earlier sign-ins were recovered from.
+- **Move idle agents** moves agents between subscriptions only: an API key is neither a source nor a target, and **Sign out** is refused for one.
+- Removing an API key lists the agents still on it and offers **Move to**, like every other account.
+- A gateway is never treated as a subscription by the API key reserve: an agent on a key is not returned to a gateway, and one that left a gateway for a key stays on the key. Moving an agent with **Move to** or **Move idle agents** ends its automatic return from a key.
+
+## 0.14.0 - 2026-12-14
+
+### Added
+
+- Choose a starting account for a Claude or Codex chat on New workspace or in the draft composer on supported Paseo clients. The choice leaves your defaults unchanged.
+
+- Refresh Claude usage after a verified rate-limit interruption even when the cached reading still shows room. Preserve the existing quota and activity checks.
+
+## 0.13.0 - 2026-12-13
+
+### Added
+
+- Restore a managed Claude or Codex sign-in without moving chats first. The plugin verifies the user and organization in an isolated profile. For older signed-out Claude profiles without a recorded identity, review and confirm the account for linked chats.
+- Check sign-in directly from a chat and restart an idle session on its recovered account. Existing chats, pending choices and defaults keep their account. Recovered profiles require Account Switcher 0.13.0 or newer.
+
+### Fixed
+
+- The Usage view prefers a verified account when copies of the same login have different sign-in states. Accounts cleans up its screen when the sidebar fails to register.
+- Claude agents on a managed account keep the `CLAUDE_CODE_ENTRYPOINT` label Paseo starts them with (for example, `Paseo` from the optional entrypoint plugin) instead of reporting `sdk-cli`. Sign-in still runs without it.
+
+## 0.12.0 - 2026-12-09
+
+### Added
+
+- Official Anthropic and OpenAI API keys can be added as reserve accounts alongside subscriptions under each provider's **API keys** section in Accounts, with **Check**, **Replace key**, **Rename**, and **Remove** actions. Keys are validated against the official `/v1/models` endpoints only (no custom base URLs); Claude keys live in `<plugin data dir>/keys/<account id>` (`0600` in a `0700` directory) and reach the CLI only as `ANTHROPIC_API_KEY` at launch, while Codex keys are saved through `codex login --with-api-key` over stdin into the key profile's `auth.json` with `forced_login_method = "api"` in `config.toml`. Keys stay on the daemon, cannot be set as the default, and never appear in limits, the usage monitor, or Paseo's Usage view.
+- Per-provider **Continue on an API key** opt-in under **When every subscription is used up** (off by default, disabled while **Always use the default** is on). New agents and chat failovers move to a ready key whose models include the agent's model only when no signed-in subscription has room and at least one signed-in subscription is exhausted (a signed-out or unverified subscription does not open keys). Moves onto a key are exempt from the automatic-switch hourly cap and the left-within-the-hour list while keeping the one-switch-per-turn rule.
+- Automatic return from a reserve API key once a limits reading shows a subscription has room, checked at the end of a turn and whenever a new reading arrives, with no **Continue.** prompt and a chat note (*Back on \<account\>: its limit reset.*). An agent placed on a key by the user (**Apply**, `/account`, or at creation) stays on it.
+- Paid-per-token labeling across Accounts (**API key · paid per token**), the switcher, the composer chip (**paid per token**), and failover rows, with no balance or spend shown and spend-limit links to the Claude Console and OpenAI Platform. OpenAI keys need **Enforce a hard limit** turned on for the spend limit to stop requests (a limit alone does not stop requests); enforcement can lag, so spend can slightly exceed the limit.
+- A key whose last check could not be completed is tried after verified keys, and a failed return from a key is not retried for 10 minutes. If **Continue on an API key** is turned off while a new agent's key is being checked, the agent starts on the default only when the default is signed in.
+- Chat notes name an API key target as paid (**(API key, paid per token)** after its name), and `/account` lists key accounts as **(API key · paid per token)**.
+- **Continue on an API key** needs a default account for the provider and shows **Choose a default account first.** until one is chosen.
+- Returns from a key also cover agents whose launch was not confirmed yet or whose switch was rolled back. After a daemon restart they wait until Paseo next calls the plugin (an agent hook or an open Accounts or Usage view), so an idle key agent can spend one turn on the key first.
+
+## 0.11.7 - 2026-12-07
+
+### Fixed
+
+- The Accounts screen compiles with the Paseo 0.20 SDK and keeps support for older clients.
 
 ## 0.11.6 - 2026-12-02
 

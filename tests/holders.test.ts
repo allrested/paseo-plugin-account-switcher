@@ -18,7 +18,7 @@ async function fixture(agents:Record<string,Agent>,bindings:(team:string,main:st
  await store.change(r=>{
   r.defaults.claude=defaultIsMain?main.id:null;
   for(const b of bindings(team.id,main.id))r.bindings.push({provider:"claude",currentAccountId:null,pendingAccountId:null,status:"ready",error:null,
-   launchAccountId:null,launchToken:null,registrationObserved:true,agentId:"",...b});
+   launchAccountId:null,launchToken:null,registrationObserved:true,returnTo:null,agentId:"",...b});
  });
  const switchTo=vi.fn<HolderDeps["switchTo"]>().mockResolvedValue(undefined);
  const deps:HolderDeps={store,switchTo,inspect:async id=>agents[id]??null};
@@ -149,6 +149,12 @@ describe("agents with no CLI running",()=>{
   expect(await releaseHolders(f.deps,f.team.id)).toEqual([{agentId:"a-shut",title:"Shut",outcome:"moved",detail:null}]);
   expect(f.switchTo).not.toHaveBeenCalled();
   expect(await binding(f.store,"a-shut")).toMatchObject({currentAccountId:f.main.id,launchAccountId:f.main.id,pendingAccountId:null,status:"ready"});
+ });
+ // Moving an agent is the user's choice of account, so the automatic return from a key no longer applies to it.
+ it("drops a closed agent's way back from a key when it is moved",async()=>{
+  const f=await fixture({"a-shut":{title:"Shut",busy:false,archived:false,closed:true}},(team,main)=>[{agentId:"a-shut",currentAccountId:team,launchAccountId:team,returnTo:main}]);
+  await releaseHolders(f.deps,f.team.id);
+  expect(await binding(f.store,"a-shut")).toMatchObject({currentAccountId:f.main.id,returnTo:null});
  });
  // The registry of a host where integration was once turned off and an account was later signed out: every binding
  // below named the account, none of its agents had a CLI running, and the account could not be removed.

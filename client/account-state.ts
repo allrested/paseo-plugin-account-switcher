@@ -25,7 +25,10 @@ export function signOutNotes(account: Account, agents: number): { body: string; 
     warning: "Agents that run on this host’s CLI sign-in stop working until you sign in again.",
   };
   return {
-    body: "This deletes the sign-in saved for this account on the host. The account stays in the list, and you can sign in again with the same login or another one.",
+    // Agents hold the account for the login the plugin recorded: under them only that login is accepted again.
+    body: account.boundSignIn === "verify"
+      ? "This deletes the sign-in saved for this account on the host. The account stays in the list. While agents use it, sign in again with the same user and organization; another login needs a separate account."
+      : "This deletes the sign-in saved for this account on the host. The account stays in the list, and you can sign in again with the same login or another one.",
     warning: agents ? `${agents} agent${agents === 1 ? " uses" : "s use"} this account and stop${agents === 1 ? "s" : ""} working until you sign in again.` : null,
   };
 }

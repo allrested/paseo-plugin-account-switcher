@@ -44,7 +44,10 @@ export function discoverAccounts(registry: Listed, scope: UsageScope, snapshots:
   const found = new Map<string, UsageAccount>();
   // Prefer a saved account's user-chosen name; the system entry is the fallback for the same identity.
   const accounts = [...registry.accounts.filter(a => a.source !== "system"), ...registry.accounts.filter(a => a.source === "system")];
+  // Among copies, prefer a verified login; preserve the managed name for equally healthy copies.
+  accounts.sort((a, b) => Number(b.authStatus === "ready") - Number(a.authStatus === "ready"));
   for (const account of accounts) {
+    if (account.kind === "apiKey") continue;
     // A gateway has no login to compare. It is listed once it has a usage reader, under a hash of its own id.
     if (isGateway(account)) {
       if (account.usage) found.set(`gateway:${account.id}`, { key: hashAccountKey(`gateway:${account.id}`), label: account.label, harness: cliName[account.provider], input: { accountId: account.id } });

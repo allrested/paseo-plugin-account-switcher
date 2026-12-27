@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PluginClientContext, PluginScreenProps, PluginSidebarItemContribution, PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import type { PluginClientContext, PluginSidebarItemContribution, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { openAccounts, registerAccountsScreen } from "../client/screens";
 
 // The package's own client/ui is an empty module: the app supplies SidebarRow.
@@ -52,6 +52,13 @@ describe("registerAccountsScreen", () => {
     expect(app.addSidebarItem).toHaveBeenCalledExactlyOnceWith({ id: "accounts", title: "Accounts", icon: "Users", surface: "accounts" });
   });
 
+  it("removes the screen if the sidebar registration fails", () => {
+    const spies = clientSpies(), app = currentApp(spies);
+    app.addSidebarHeaderItem.mockImplementationOnce(() => { throw new Error("sidebar unavailable"); });
+    expect(() => registerAccountsScreen(asClient(app), Accounts)).toThrow("sidebar unavailable");
+    expect(spies.removeScreen).toHaveBeenCalledOnce();
+  });
+
   it("the returned cleanup removes both registrations", () => {
     const current = clientSpies(), older = clientSpies();
     registerAccountsScreen(asClient(currentApp(current)), Accounts)();
@@ -68,7 +75,7 @@ describe("registerAccountsScreen", () => {
 
   it("hands the legacy surface the screen's empty params", () => {
     const app = olderApp(clientSpies()), Screen = vi.fn(() => null);
-    registerAccountsScreen(asClient(app), Screen as unknown as (props: PluginScreenProps) => null);
+    registerAccountsScreen(asClient(app), Screen);
     const Surface = app.addSurface.mock.calls[0][1] as (props: object) => { type: unknown; props: object };
     const element = Surface({ layout: { compact: true } });
     expect(element.type).toBe(Screen);

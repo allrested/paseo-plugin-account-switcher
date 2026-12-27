@@ -59,8 +59,8 @@ export async function linkProfile(store: AccountStore, name: string, userHome = 
     const id = randomUUID(), launchHome = join(store.root, "accounts", id, "claude");
     try { await prepareProfile({ provider: "claude", home: launchHome, sourceHome: state.sourceHomes.claude, sourceEnvironment: state.sourceEnvironment.claude }); }
     catch (error) { await rm(dirname(launchHome), { recursive: true, force: true }); throw error; }
-    const account: StoredAccount = { id, label: name.slice(8), provider: "claude", source: "linked", home: launchHome, credentialHome: home,
-      authStatus: "unknown", createdAt: new Date().toISOString(), email: null, plan: null, loginToken: null, identityKey: null, generation: 0 };
+    const account: StoredAccount = { id, label: name.slice(8), provider: "claude", kind: "subscription", source: "linked", home: launchHome, credentialHome: home,
+      authStatus: "unknown", createdAt: new Date().toISOString(), email: null, plan: null, loginToken: null, identityKey: null, generation: 0, models: null };
     state.accounts.push(account);
     return AccountSchema.parse(account);
   });
@@ -76,8 +76,8 @@ export async function addGateway(store: AccountStore, input: { label: string; ba
       await mkdir(home, { recursive: true, mode: 0o700 });
       await prepareProfile({ provider: "claude", home, sourceHome: state.sourceHomes.claude, sourceEnvironment: state.sourceEnvironment.claude });
       await atomicWrite(join(dir, "gateway.json"), JSON.stringify({ base_url, api_token }));
-      const account: StoredAccount = { id, provider: "claude", label, source: "gateway", home, baseUrl: base_url,
-        authStatus: "ready", createdAt: new Date().toISOString(), email: null, plan: null, loginToken: null, identityKey: null, generation: 0 };
+      const account: StoredAccount = { id, provider: "claude", label, kind: "subscription", source: "gateway", home, baseUrl: base_url,
+        authStatus: "ready", createdAt: new Date().toISOString(), email: null, plan: null, loginToken: null, identityKey: null, generation: 0, models: null };
       state.accounts.push(account);
       return AccountSchema.parse(account);
     });

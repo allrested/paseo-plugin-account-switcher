@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { accountRemovalBlockers, canSignOut, signInFeedback, signOutNotes, visibleSignInFeedback } from "../client/account-state";
 import type { Account, AccountState } from "../shared/contracts";
 
-const account: Account = { id: "account", provider: "claude", source: "managed", label: "Work", email: null, plan: null, authStatus: "ready", createdAt: "2026-11-06", login: null };
+const account: Account = { id: "account", provider: "claude", kind: "subscription", source: "managed", label: "Work", email: null, plan: null, authStatus: "ready", createdAt: "2026-11-06", login: null };
 const state = { defaults: { claude: null, codex: null }, bindings: [] } as unknown as AccountState;
 
 describe("account recovery guidance", () => {
@@ -47,6 +47,8 @@ describe("signing out", () => {
       body: "This deletes the sign-in saved for this account on the host. The account stays in the list, and you can sign in again with the same login or another one.",
       warning: null,
     });
+    // Under agents, an account whose login the plugin recorded takes only that login again.
+    expect(signOutNotes({ ...account, boundSignIn: "verify" }, 1).body).toContain("sign in again with the same user and organization; another login needs a separate account.");
     expect(signOutNotes(account, 1).warning).toBe("1 agent uses this account and stops working until you sign in again.");
     expect(signOutNotes(account, 2).warning).toBe("2 agents use this account and stop working until you sign in again.");
     // The host's own sign-in also serves agents that no binding names, so they are not counted.

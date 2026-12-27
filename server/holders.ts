@@ -18,7 +18,7 @@ export function agentBusy(a:{status:string;activeTurn?:unknown;pendingPermission
  * needs no relaunch, and a relaunch would start a CLI only to change its account. */
 export function agentAsleep(a:{status:string;archivedAt?:unknown}):boolean{return !!a.archivedAt||a.status==="closed";}
 /** The binding of an agent that runs on `accountId` and has nothing else selected or under way. */
-const bindTo=(b:StoredBinding,accountId:string)=>{b.currentAccountId=accountId;b.launchAccountId=accountId;b.pendingAccountId=null;b.status="ready";b.error=null;b.launchToken=null;};
+const bindTo=(b:StoredBinding,accountId:string)=>{b.currentAccountId=accountId;b.launchAccountId=accountId;b.pendingAccountId=null;b.status="ready";b.error=null;b.launchToken=null;b.returnTo=null;};
 /** Binds an agent with no CLI running to `to`, which its next launch starts on. False unless the agent is confirmed on
  * `from` with nothing selected or under way; an agent without a binding runs on the provider's host CLI account. */
 export function rebindAsleep(store:AccountStore,agentId:string,provider:Provider,to:string,from:string):Promise<boolean>{
@@ -27,7 +27,7 @@ export function rebindAsleep(store:AccountStore,agentId:string,provider:Provider
   const b=r.bindings.find(b=>b.agentId===agentId);
   if(boundAccount(r,agentId,provider)!==from||b&&(b.provider!==provider||b.status==="switching"||b.pendingAccountId||b.launchToken))return false;
   if(b)bindTo(b,to);
-  else r.bindings.push({agentId,provider,currentAccountId:to,pendingAccountId:null,status:"ready",error:null,launchAccountId:to,launchToken:null,registrationObserved:true});
+  else r.bindings.push({agentId,provider,currentAccountId:to,pendingAccountId:null,status:"ready",error:null,launchAccountId:to,launchToken:null,registrationObserved:true,returnTo:null});
   return true;
  });
 }
