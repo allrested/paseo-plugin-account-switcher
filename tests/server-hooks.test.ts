@@ -30,6 +30,12 @@ const controller = vi.hoisted(() => {
     return () => { readingListeners.delete(listener); };
   });
   const emitReading = (reading: UsageSnapshot) => { for (const listener of [...readingListeners]) listener(reading); };
+  const signInListeners = new Set<(accountId: string) => void>();
+  const onSignIn = vi.fn((listener: (accountId: string) => void) => { signInListeners.add(listener); return () => { signInListeners.delete(listener); }; });
+  const emitSignIn = (accountId: string) => { for (const listener of [...signInListeners]) listener(accountId); };
+  // Has Paseo restart the agent's CLI.
+  const reloadAgent = vi.fn(async (_paseo: unknown, _agentId: string) => {});
+  const checkAccount = vi.fn(async (accountId: string) => ({ authStatus: registry.accounts.find(a => a.id === accountId)?.authStatus ?? "needs_auth" }));
   // The latest readings the usage service returns for every account.
   const readings: unknown[] = [];
   const refresh = vi.fn(async (_accountId?: string) => structuredClone(readings));
@@ -48,8 +54,8 @@ const controller = vi.hoisted(() => {
     return bound.launchAccountId;
   });
   return {
-    bindNewAgent, apply, prepare, switchTo, read, change, snapshot, onReading, emitReading, readingListeners, refresh, readings, list, cached, checksEnabled, receipts, accountOf, registry,
-    instance: { ready: Promise.resolve(), ensureRuntime: vi.fn(async () => {}), snapshot, onReading, switcher: () => ({ bindNewAgent, apply, prepare, switchTo }), close: vi.fn(async () => {}),
+    bindNewAgent, apply, prepare, switchTo, read, change, snapshot, onReading, emitReading, readingListeners, emitSignIn, signInListeners, reloadAgent, checkAccount, refresh, readings, list, cached, checksEnabled, receipts, accountOf, registry,
+    instance: { ready: Promise.resolve(), ensureRuntime: vi.fn(async () => {}), snapshot, onReading, onSignIn, reloadAgent, checkAccount, switcher: () => ({ bindNewAgent, apply, prepare, switchTo }), close: vi.fn(async () => {}),
       observeAgentRegistration: vi.fn(), store: { read, change }, usage: { refresh, list, checksEnabled }, accountOf },
   };
 });
@@ -810,6 +816,17 @@ describe("moving a subscription's agents", () => {
     expect(controller.switchTo).not.toHaveBeenCalled();
     expect(binding).toMatchObject({ currentAccountId: "system-claude", launchAccountId: "system-claude", pendingAccountId: null, status: "ready" });
   });
+  // A key bills per token: chats reach one by the reserve setting or by the user's own choice in a chat, never in bulk.
+  it("refuses to move a subscription's agents to or from an API key", async () => {
+    const { accounts: before } = controller.registry;
+    controller.registry.accounts = [...before, ...accounts, { ...accounts[1]!, id: "key", label: "PayG", kind: "apiKey" }] as never;
+    try {
+      const { handlers } = startAll(), { paseo } = paseoRecorder({ provider: "claude", status: "closed", pendingPermissions: [] });
+      await expect(handlers.get("claude.move-idle")!({ agentId: "sleeper", from: "team", to: "key" }, { paseo })).rejects.toThrow("Choose two different Claude subscriptions.");
+      await expect(handlers.get("claude.move-idle")!({ agentId: "sleeper", from: "key", to: "team" }, { paseo })).rejects.toThrow("Choose two different Claude subscriptions.");
+      await expect(handlers.get("claude.move-candidates")!({ accountId: "key" }, { paseo })).rejects.toThrow("Choose a Claude subscription.");
+    } finally { controller.registry.accounts = before; }
+  });
   it("claude.move-idle switches an agent whose CLI runs", async () => {
     const { result } = await move({ status: "idle", archivedAt: null });
     expect(result).toEqual({ moved: true, detail: "Moved" });
@@ -1076,5 +1093,50 @@ describe("a draft's starting account", () => {
     vi.stubEnv("PASEO_SERVER_ID", "here");
     const request = { ...draft(), env: { PASEO_ACCOUNT_SWITCHER_ACCOUNT: "Work" } };
     await expect(start().get("agent.create")!({ request }, { paseo: {} })).rejects.toThrow(/Conflicting/);
+  });
+});
+
+describe("chats whose CLI started under an account's previous sign-in", () => {
+  const stale = { kind: "failed", error: { message: "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.", code: "unauthorized" } };
+  const ended = (agentId: string, outcome: object = stale) => ({ agent: { id: agentId, workspaceId: null, parentAgentId: null, provider: "codex", cwd: "/work", title: null }, turnId: "turn-1", outcome, timeline: [] });
+  const idle = { status: "idle", archivedAt: null, pendingPermissions: [] };
+  // The recorder's agents, as Paseo lists them.
+  const listing = (paseo: any, ...ids: string[]) => { paseo.agents.list = async () => ({ entries: ids.map(id => ({ agent: { id, provider: "codex", ...idle } })), pageInfo: { hasMore: false, nextCursor: null } }); return paseo; };
+  beforeEach(() => { controller.signInListeners.clear(); controller.reloadAgent.mockClear(); controller.checkAccount.mockClear(); controller.refresh.mockClear(); });
+
+  it("restarts a chat whose turn failed on the old sign-in, notes it, and asks it to continue", async () => {
+    const { on } = startAll(), { appended, sent, paseo } = paseoRecorder(idle);
+    await on.get("agent.turn_ended")!(ended("unbound"), { paseo });
+    await vi.waitFor(() => expect(sent).toEqual([{ agentId: "unbound", text: "Continue." }]));
+    expect(controller.checkAccount).toHaveBeenCalledWith("system-codex");
+    expect(controller.reloadAgent).toHaveBeenCalledExactlyOnceWith(paseo, "unbound");
+    expect(appended.map(entry => entry.item.kind)).toEqual(["account-note"]);
+    expect(noteText(appended[0]!.item.data)).toBe("Restarted on Current CLI · Codex: its sign-in changed.");
+    // Not a used-up limit: the account's limits are not read and no switch is offered.
+    expect(controller.refresh).not.toHaveBeenCalled();
+  });
+  it("leaves a turn that failed for another reason to the limit check", async () => {
+    const { on } = startAll(), { sent, paseo } = paseoRecorder(idle);
+    await on.get("agent.turn_ended")!(ended("unbound", { kind: "failed", error: { message: "Provider error" } }), { paseo });
+    expect(controller.reloadAgent).not.toHaveBeenCalled();
+    expect(controller.refresh).toHaveBeenCalled();
+    expect(sent).toEqual([]);
+  });
+  it("restarts the idle chats on an account once it is signed in again", async () => {
+    const { handlers, cleanup } = startAll(), { sent, paseo } = paseoRecorder(idle);
+    listing(paseo, "agent-1", "unbound", "other");
+    // No Paseo context yet: nothing can be restarted.
+    controller.emitSignIn("system-codex");
+    await handlers.get("accounts.list")!({}, { paseo });
+    controller.emitSignIn("system-codex");
+    await vi.waitFor(() => expect(controller.reloadAgent).toHaveBeenCalledTimes(2));
+    // agent-1 is bound to Work; the two others run on the host's CLI account.
+    expect(controller.reloadAgent.mock.calls.map(call => call[1])).toEqual(["unbound", "other"]);
+    expect(sent).toEqual([]);
+    await cleanup();
+    controller.reloadAgent.mockClear();
+    controller.emitSignIn("system-codex");
+    await new Promise(done => setTimeout(done));
+    expect(controller.reloadAgent).not.toHaveBeenCalled();
   });
 });

@@ -170,6 +170,8 @@ Open **Manage** for sign-in, limits, default, and rename actions. Each added acc
 
 **Sign out** on an added account or a **Current CLI** entry deletes its sign-in on the host and keeps the account, its default setting and its agents. The signed-out card offers sign-in, so the same login or another one takes the same place, for example when an account's sign-in stops working. Agents on the account stop working until you sign in again, and signing out a **Current CLI** entry also signs that CLI out in the host's terminals. Gateways, linked profiles and API-key logins have no **Sign out**.
 
+A provider CLI reads its sign-in when it starts, and Codex refuses to go on once its account was signed out or signed in again, even with the new sign-in in place. So when a check finds a Codex account signed in again (after a sign-in here, or one made in a terminal on the host), or a sign-in recovery moved a Claude or Codex account to a new profile, the plugin restarts the idle chats still running on the previous sign-in. Each keeps its history and its account, and its next message runs on the new sign-in. Chats with no CLI running need nothing. A busy chat is left to finish. If its turn then fails because the sign-in was refused, or a chat was missed because the sign-in changed with no check in between, the plugin restarts that chat once the turn has failed, writes *Restarted on Work: its sign-in changed.* and asks the agent to continue. This happens once in ten minutes per chat, and only while the account is signed in.
+
 ### Default for new agents
 
 A new Claude or Codex agent starts on its provider's default account. It starts on another signed-in account of the same provider only when the provider's own data shows the default would fail:
@@ -233,6 +235,7 @@ The chat records the account in a quiet line:
 - after an applied switch: *Account switched from Work to Second.* A switch made from a [failover row](#when-a-limit-runs-out-during-a-chat) is reported on that row instead.
 - when a new agent did not start on the default: *Starting on Second: the default Work has used up a limit.* The other reasons are a plan without the agent's model, a default that needs sign-in, a default whose sign-in could not be checked, an account named at creation, and falling back to an API key (*Starting on the API key Backup: every subscription is used up.*). The line is written as the agent is created, before its CLI confirms the launch.
 - when an agent returns from a reserve API key: *Back on Work: its limit reset.*
+- when a chat was restarted after its turn failed on a sign-in that had been replaced: *Restarted on Work: its sign-in changed.*
 
 These lines live in the daemon's memory, like other plugin timeline rows: they stay through reconnects and refetches, but not a daemon restart. They are best effort: when the host refuses a line, the switch still stands and the plugin log records why.
 

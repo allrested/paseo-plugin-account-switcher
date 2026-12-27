@@ -21,7 +21,7 @@ export function ClaudeTools({ theme, state, host, onChanged }: AccountsProps & {
   const [from, setFrom] = useState("system-claude"), [to, setTo] = useState("");
   const [results, setResults] = useState<string[]>([]);
   const action = useAction(host.id, onChanged), busy = action.isPending;
-  const subscriptions = state.accounts.filter(a => a.provider === "claude" && !isGateway(a));
+  const subscriptions = state.accounts.filter(a => a.provider === "claude" && !isGateway(a) && a.kind !== "apiKey");
   const options = subscriptions.map(a => ({ value: a.id, label: a.label }));
   // On a host whose own account is a gateway, "system-claude" is not a subscription; the first one stands in.
   const source = options.some(option => option.value === from) ? from : options[0]?.value ?? from;

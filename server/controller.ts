@@ -51,7 +51,8 @@ export class AccountController {
  private readonly credentialProofs=new Map<string,{version:string;identityKey:string;generation:number}>();
  private readonly renewals=new Map<string,number>();
  private readonly switches=new Map<PaseoApi,SwitchService>();
- private readonly applying=new Set<string>();
+ /** Agents with an account switch, or a restart on their account's new sign-in, under way. */
+ readonly applying=new Set<string>();
  private runtimeReady:Promise<void>|undefined;
  private readonly quotaFlights=new Map<string,Promise<QuotaAccount[]>>();
  private integrationChanging=false;
@@ -60,6 +61,7 @@ export class AccountController {
  private readonly logins:LoginSessions;
  private readonly keyDependencies:{check:typeof checkApiKey;writeCodexKey:typeof writeCodexKey};
  private readonly readingListeners=new Set<(snapshot:UsageSnapshot)=>void>();
+ private readonly signInListeners=new Set<(accountId:string)=>void>();
  private keyOps:Promise<unknown>=Promise.resolve();
  private serializeKeyOp<T>(operation:()=>Promise<T>):Promise<T>{
   const task=this.keyOps.catch(()=>{}).then(operation);
@@ -246,6 +248,9 @@ export class AccountController {
    const updated=await this.store.updateIdentity(id,identity.authStatus==="error"?{identityKey:account.identityKey,email:account.email,plan:account.plan,authStatus:"error"}:identity,account);
    if(stableVersion&&identity.authStatus==="ready"&&identity.identityKey&&updated.authStatus==="ready"&&updated.identityKey===identity.identityKey&&!updated.loginToken)this.credentialProofs.set(id,{version:stableVersion,identityKey:identity.identityKey,generation:updated.generation});
    if(updated.generation!==account.generation&&!verifyCredentials)await this.usage.invalidate(id);
+   // Codex keeps its sign-in in memory and refuses to go on once the account was signed out or signed in again. Claude
+   // Code reads its sign-in again on its own, and an idle account's renewed token also passes through here.
+   if(updated.provider==="codex"&&updated.generation!==account.generation&&updated.authStatus==="ready")this.signedIn(id);
    return updated;
   })();
   this.checks.set(id,task);
@@ -529,6 +534,7 @@ export class AccountController {
   }
   this.credentialVersions.delete(id);this.credentialProofs.delete(id);this.renewals.delete(id);
   void this.usage.refresh(id).catch(()=>{});
+  this.signedIn(id);
   return true;
  }
  private async completeBackgroundLogin(id:string,token:string,successful:boolean):Promise<boolean>{
@@ -589,8 +595,12 @@ export class AccountController {
  async signOut(id:string){
   await this.ready;
   const state=await this.store.read(),account=accountFrom(state,id);
+  if(account.kind==="apiKey")throw new Error("An API key has no sign-in. Use Replace key instead.");
   if(account.loginToken||this.startingLogins.has(id))throw new Error("Finish or cancel sign-in first.");
   const done=await signOutAccount(account,state,this.store.root);
+  // A recovery leaves the profile it replaced in place, still signed in, for the chats running on it. Signing the
+  // account out covers those too; one that is gone or already signed out is no failure of this sign-out.
+  if(account.source==="managed")for(const revision of account.retiredRevisions??[])await signOutAccount(revisionProfile(this.store.root,account,revision??undefined),state,this.store.root).catch(()=>false);
   // A check that began before the sign-out may still report the deleted sign-in.
   await this.checks.get(id)?.catch(()=>{});
   const checked=await this.checkAccount(id);
@@ -698,6 +708,36 @@ export class AccountController {
   if(typeof pid!=="number"||!Number.isInteger(pid)||pid<=0||typeof accountId!=="string"||typeof at!=="string"||!Number.isFinite(Date.parse(at)))return undefined;
   return await receiptProcessRuns(pid,at)?accountId:null;
  }
+ /** Has Paseo reload the agent: its CLI process ends and its session resumes, idle, with its history. When the new
+  * process starts is up to Paseo and the provider: at once for Codex, on first use for others. A turn in progress is canceled. */
+ async reloadAgent(paseo:PaseoApi,id:string):Promise<void>{
+  const agent=paseo.agents.ref(id) as {reload?:()=>Promise<unknown>};
+  // From Paseo 0.14 the SDK sends the request the CLI would, with no process to start and no daemon address to find.
+  if(agent.reload){
+   try{await agent.reload();}
+   catch(error){
+    console.error(`Native reload of agent ${id} failed: ${stripVTControlCharacters(error instanceof Error?error.message:String(error)).replace(/\s+/g," ").trim().slice(0,500)||"no output"}`);
+    throw new SwitchRefusal("The native agent reload failed. Check the agent status and try again.");
+   }
+  }else{
+   const config=JSON.parse(await readFile(join(dirname(this.store.root),"config.json"),"utf8"));
+   const listen=config.daemon?.listen;
+   if(typeof listen!=="string"||!listen)throw new SwitchRefusal("Could not identify the daemon for reload.");
+   const host=listen.replace(/^0\.0\.0\.0:/,"127.0.0.1:");
+   const cli=paseoCli();let command=cli.command;
+   const reload=(file:string)=>execFileAsync(file,["agent","reload",id,"--json","--host",host],{timeout:120_000,maxBuffer:1024*1024,env:cli.env});
+   try{
+    // A CLI that could not start reloaded nothing, so `paseo` on PATH can still try. One that ran and failed is not repeated.
+    await reload(command).catch(error=>{const code=(error as {code?:unknown}).code;if(command==="paseo"||(code!=="ENOENT"&&code!=="EACCES"))throw error;command="paseo";return reload(command);});
+   }
+   catch(error){
+    // The chat gets the refusal; the cause, which can name local paths, goes only to the plugin log.
+    const {code,signal,stderr}=error as {code?:unknown;signal?:unknown;stderr?:unknown};
+    console.error(`Native reload of agent ${id} with ${command} failed (${signal?`signal ${signal}`:`code ${code}`}): ${stripVTControlCharacters(String(stderr??"")).replace(/\s+/g," ").trim().slice(0,500)||"no output"}`);
+    throw new SwitchRefusal("The native agent reload failed. Check the agent status and try again.");
+   }
+  }
+ }
  switcher(paseo:PaseoApi):SwitchService {
   let service=this.switches.get(paseo);if(service)return service;
   const requireIntegration=async()=>{if(this.integrationChanging)throw new SwitchRefusal("An integration change is still in progress.");await reconcileIntegration(paseo,this.store);if(!(await this.store.read()).integration.enabled)throw new SwitchRefusal("Account integration is no longer active. Check its settings and enable it again.");};
@@ -707,37 +747,25 @@ export class AccountController {
    return{provider:a.provider,busy:agentBusy(a),archived:!!a.archivedAt};
   },reload:async(id)=>{
    await requireIntegration();
-   const agent=paseo.agents.ref(id) as {reload?:()=>Promise<unknown>;commands?:()=>Promise<unknown>};
-   // From Paseo 0.14 the SDK sends the request the CLI would, with no process to start and no daemon address to find.
-   if(agent.reload){
-    try{await agent.reload();}
-    catch(error){
-     console.error(`Native reload of agent ${id} failed: ${stripVTControlCharacters(error instanceof Error?error.message:String(error)).replace(/\s+/g," ").trim().slice(0,500)||"no output"}`);
-     throw new SwitchRefusal("The native agent reload failed. Check the agent status and try again.");
-    }
-   }else{
-    const config=JSON.parse(await readFile(join(dirname(this.store.root),"config.json"),"utf8"));
-    const listen=config.daemon?.listen;
-    if(typeof listen!=="string"||!listen)throw new SwitchRefusal("Could not identify the daemon for reload.");
-    const host=listen.replace(/^0\.0\.0\.0:/,"127.0.0.1:");
-    const cli=paseoCli();let command=cli.command;
-    const reload=(file:string)=>execFileAsync(file,["agent","reload",id,"--json","--host",host],{timeout:120_000,maxBuffer:1024*1024,env:cli.env});
-    try{
-     // A CLI that could not start reloaded nothing, so `paseo` on PATH can still try. One that ran and failed is not repeated.
-     await reload(command).catch(error=>{const code=(error as {code?:unknown}).code;if(command==="paseo"||(code!=="ENOENT"&&code!=="EACCES"))throw error;command="paseo";return reload(command);});
-    }
-    catch(error){
-     // The chat gets the refusal; the cause, which can name local paths, goes only to the plugin log.
-     const {code,signal,stderr}=error as {code?:unknown;signal?:unknown;stderr?:unknown};
-     console.error(`Native reload of agent ${id} with ${command} failed (${signal?`signal ${signal}`:`code ${code}`}): ${stripVTControlCharacters(String(stderr??"")).replace(/\s+/g," ").trim().slice(0,500)||"no output"}`);
-     throw new SwitchRefusal("The native agent reload failed. Check the agent status and try again.");
-    }
-   }
+   await this.reloadAgent(paseo,id);
+   const agent=paseo.agents.ref(id) as {commands?:()=>Promise<unknown>};
    // Paseo 0.11 reloads into an idle session and spawns the CLI on first use; listing
    // commands starts it so the launcher can confirm the account. Older hosts already started it.
    if(agent.commands)await agent.commands().catch(()=>{/* The receipt check reports a failed start. */});
   }});
   this.switches.set(paseo,service);return service;
+ }
+ /** Called with an account's ID when the CLI of a chat started earlier is left on a sign-in that no longer works: a
+  * check found a Codex account signed in again, after a sign-in in Accounts or in a terminal, or a recovery moved an
+  * account to a new profile. */
+ onSignIn(listener:(accountId:string)=>void):()=>void {
+  this.signInListeners.add(listener);
+  return()=>{this.signInListeners.delete(listener);};
+ }
+ private signedIn(accountId:string){
+  for(const listener of [...this.signInListeners]){
+   try{listener(accountId);}catch(error){console.error(`A sign-in listener failed for account ${accountId}: ${error instanceof Error?error.message:String(error)}`);}
+  }
  }
  onReading(listener:(snapshot:UsageSnapshot)=>void):()=>void {
   this.readingListeners.add(listener);

@@ -10,6 +10,7 @@ import { AutoFailoverGuard, extraUsageLeft, failoverDecision, mayBeUsedUp } from
 import { KeyReturn } from "./server/key-return";
 import type { PaseoApi } from "./server/paseo-api";
 import { registerPaseoUsage } from "./server/paseo-usage";
+import { SessionRefresh, staleSignIn } from "./server/session-refresh";
 import { profileEnv } from "./server/session-env";
 import { accountFrom, boundAccount, type Registry } from "./server/store";
 import { SwitchRefusal } from "./server/switching";
@@ -45,6 +46,35 @@ export default function contribute(server:PluginServerContext){
   note:appendAccountNote,
  });
  const removeReading=controller.onReading(()=>{if(latestPaseo)void keyReturn.check(latestPaseo).catch(logReturnError);});
+ /** Every agent Paseo knows, page by page. */
+ const allAgents=async(paseo:PaseoApi)=>{
+  const agents:Awaited<ReturnType<PaseoApi["agents"]["list"]>>["entries"][number]["agent"][]=[],seen=new Set<string>();
+  let cursor:string|undefined;
+  do{
+   const page=await paseo.agents.list({page:{limit:200,cursor}});
+   for(const {agent} of page.entries)agents.push(agent);
+   if(!page.pageInfo.hasMore)break;
+   cursor=page.pageInfo.nextCursor??undefined;
+   if(!cursor||seen.has(cursor))throw new Error("The agent list changed. Try again.");
+   seen.add(cursor);
+  }while(cursor);
+  return agents;
+ };
+ // A provider CLI reads its sign-in when it starts. Once an account is signed in again, the chats still running on the
+ // previous sign-in are restarted; one whose turn already failed on it is restarted and asked to continue.
+ const sessions=new SessionRefresh({
+  read:async()=>{await controller.ready;return controller.store.read();},
+  agents:allAgents,
+  inspect:async(paseo,id)=>(await paseo.agents.ref(id).refresh())?.agent??null,
+  current:(paseo,id,provider,registry)=>controller.accountOf(paseo,id,provider,registry),
+  applying:controller.applying,
+  check:id=>controller.checkAccount(id),
+  reload:(paseo,id)=>controller.reloadAgent(paseo,id),
+  note:appendAccountNote,
+  send:async(paseo,id,text)=>{await paseo.agents.ref(id).send(text);},
+ });
+ const signInChanged=(paseo:PaseoApi|null,accountId:string)=>{if(paseo)void sessions.signInChanged(paseo,accountId).catch(error=>console.error(`Could not restart the agents of account ${accountId}: ${reason(error)}`));};
+ const removeSignIn=controller.onSignIn(accountId=>signInChanged(latestPaseo,accountId));
  // Notes are best effort: a failure while preparing one is logged and never changes the switch or the agent's creation.
  const note=async(agentId:string,make:()=>Promise<AccountNote|null>)=>{try{return await make();}catch(error){console.error(`Could not prepare the account note for agent ${agentId}: ${error instanceof Error?error.message:String(error)}`);return null;}};
  const labelOf=(state:Awaited<ReturnType<typeof controller.store.read>>,id:string|null|undefined)=>id?state.accounts.find(a=>a.id===id)?.label??null:null;
@@ -70,26 +100,16 @@ export default function contribute(server:PluginServerContext){
  server.handle(rpc.moveCandidates,async({accountId},{paseo})=>{
    await controller.ensureRuntime(paseo);
    const state=await controller.store.read(), source=accountFrom(state,accountId);
-   if(source.provider!=="claude" || rpc.isGateway(source))throw new Error("Choose a Claude subscription.");
+   if(source.provider!=="claude" || rpc.isGateway(source) || source.kind==="apiKey")throw new Error("Choose a Claude subscription.");
    const ids=new Set(state.bindings.filter(b=>b.provider==="claude" && b.currentAccountId===accountId).map(b=>b.agentId));
-   if(source.source==="system"){
-     const seen=new Set<string>();
-     let cursor:string|undefined;
-     do{
-       const page=await paseo.agents.list({page:{limit:200,cursor}});
-       for(const {agent} of page.entries)if(agent.provider==="claude" && boundAccount(state,agent.id,"claude")===accountId)ids.add(agent.id);
-       if(!page.pageInfo.hasMore)break;
-       cursor=page.pageInfo.nextCursor??undefined;
-       if(!cursor||seen.has(cursor))throw new Error("The agent list changed. Try again.");
-       seen.add(cursor);
-     }while(cursor);
-   }
+   if(source.source==="system")for(const agent of await allAgents(paseo))if(agent.provider==="claude" && boundAccount(state,agent.id,"claude")===accountId)ids.add(agent.id);
    return [...ids];
  });
  server.handle(rpc.moveIdleAgent,async({agentId,from,to},{paseo})=>{
    await controller.ensureRuntime(paseo);
    const state=await controller.store.read(), accounts=[accountFrom(state,from),accountFrom(state,to)];
-   if(from===to||accounts.some(a=>a.provider!=="claude"||rpc.isGateway(a)))throw new Error("Choose two different Claude subscriptions.");
+   // A key bills per token: an agent reaches one by the reserve setting or by a choice made in its chat, never in bulk.
+   if(from===to||accounts.some(a=>a.provider!=="claude"||rpc.isGateway(a)||a.kind==="apiKey"))throw new Error("Choose two different Claude subscriptions.");
    try{
      // An agent with no CLI running has none to relaunch on the other subscription: its next launch reads the binding.
      const found=await paseo.agents.ref(agentId).refresh();
@@ -297,6 +317,9 @@ export default function contribute(server:PluginServerContext){
   const provider=agent.provider;
   if(provider!=="claude"&&provider!=="codex")return;
   if(outcome.kind!=="canceled")void keyReturn.check(paseo,agent.id).catch(logReturnError);
+  // The CLI's sign-in was refused, which is no used-up limit: the chat restarts on its account's current sign-in, if it
+  // has one. That waits for the agent to settle, longer than Paseo waits for a hook.
+  if(outcome.kind==="failed"&&staleSignIn(outcome.error)){void sessions.turnFailed(paseo,agent,outcome.error);return;}
   const completed=provider==="claude"&&outcome.kind==="completed";
   if(outcome.kind!=="failed"&&!completed)return;
   const rowId=`${FAILOVER_KIND}-${agent.id}-${turnId??Date.now()}`;
@@ -349,5 +372,5 @@ export default function contribute(server:PluginServerContext){
    await appendFailoverRow(paseo,agent.id,row);
   }catch(error){console.error(`Could not check whether agent ${agent.id} ran out of its account's limit: ${reason(error)}`);}
  });
- return async()=>{removeReading();removeCreate();removeHook();removeCreated();removeTurnEnded();for(const remove of removeContext)remove();startNotes.clear();await controller.close();};
+ return async()=>{removeReading();removeSignIn();removeCreate();removeHook();removeCreated();removeTurnEnded();for(const remove of removeContext)remove();startNotes.clear();await controller.close();};
 }
