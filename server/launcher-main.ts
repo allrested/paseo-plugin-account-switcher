@@ -1,9 +1,11 @@
+import { profileHome, validProfile } from "./profile-home";
 import { spawn } from "node:child_process";
-import { lstat, realpath, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { readRegistry } from "./store";
 import { assertManagedCommand, buildAccountEnv, prepareProfile } from "./profiles";
 import { gatewayEnvironment, gatewayArguments, linkedCredentialHome, validateLinkedProfile } from "./claude-profiles";
+import { readKeyFile } from "./api-keys";
 import { atomicWrite } from "./files";
 
 class LauncherError extends Error {}
@@ -32,21 +34,21 @@ async function main(): Promise<void> {
   if (login && (!accountId || (args.length !== 2 && !(provider === "codex" && args.length === 3 && args[2] === "--browser")))) throw new LauncherError("Invalid account login arguments.");
   const account = accountId ? registry.accounts.find(candidate => candidate.id === accountId && candidate.provider === provider) : undefined;
   if (accountId && !account) throw new LauncherError("Assigned account profile is unavailable; launch refused.");
-  if (login && account?.source !== "managed") throw new LauncherError("Only managed account profiles support this login command.");
+  if (login && (account?.source !== "managed" || account?.kind === "apiKey")) throw new LauncherError("Only managed account profiles support this login command.");
   if (!login && account?.loginToken) throw new LauncherError("Account login is still in progress; launch refused.");
   let commandArgs = command.slice(1);
   if (account && account.source !== "system") {
-    if (!/^[a-zA-Z0-9_-]+$/.test(account.id) || resolve(account.home) !== join(root, "accounts", account.id, provider)) throw new LauncherError("Assigned account profile path is invalid; launch refused.");
+    if (!/^[a-zA-Z0-9_-]+$/.test(account.id) || resolve(account.home) !== profileHome(root, account)) throw new LauncherError("Assigned account profile path is invalid; launch refused.");
     if (login) {
-      if (!account.loginToken) throw new LauncherError("Start this account login from Paseo before running the login launcher.");
+      if (!account.loginToken || account.stagedRevision) throw new LauncherError("Start this account login from Paseo before running the login launcher.");
       loginCompletion = { path: join(root, "logins", `${account.id}.json`), loginToken: account.loginToken };
     }
     try { await assertManagedCommand(provider, [...command.slice(1), ...args]); }
     catch { throw new LauncherError("Provider arguments override account isolation; launch refused."); }
     try {
-      if (!(await lstat(account.home)).isDirectory() || await realpath(account.home) !== join(await realpath(root), "accounts", account.id, provider)) throw new Error();
+      if (!await validProfile(root, account)) throw new Error();
     } catch { throw new LauncherError("Assigned account profile is missing or redirected; launch refused. Restore the profile or select another account."); }
-    try { await prepareProfile({ provider, home: account.home, sourceHome: registry.sourceHomes[provider], sourceEnvironment: registry.sourceEnvironment[provider] }); } catch { throw new LauncherError("Account profile preparation failed; inspect shared provider configuration."); }
+    try { await prepareProfile({ provider, home: account.home, sourceHome: registry.sourceHomes[provider], sourceEnvironment: registry.sourceEnvironment[provider], kind: account.kind }); } catch { throw new LauncherError("Account profile preparation failed; inspect shared provider configuration."); }
     // The plugin can release a new agent's binding while this waited, and then nothing keeps the profile from being removed or signed in again.
     if (!login) {
       let current;
@@ -57,7 +59,11 @@ async function main(): Promise<void> {
       }
       if (!current.bindings.some(candidate => candidate.agentId === agentId)) throw new LauncherError("The account reservation was released while this agent started; launch refused.");
     }
+    // Paseo clears the parent session's variables; a session-open plugin can then contribute an explicit
+    // entrypoint label (getpaseo/paseo#8164). Carry it over so the CLI does not fall back to sdk-cli.
+    const entrypoint = provider === "claude" && !login ? env.CLAUDE_CODE_ENTRYPOINT : undefined;
     env = buildAccountEnv(provider, account.home, env);
+    if (entrypoint) env.CLAUDE_CODE_ENTRYPOINT = entrypoint;
     if (account.source === "linked") {
       const credentials = linkedCredentialHome(account);
       try { await validateLinkedProfile(credentials); } catch { throw new LauncherError("The linked subscription profile is unavailable."); }
@@ -69,6 +75,12 @@ async function main(): Promise<void> {
       gatewaySettingsFile = pinned.file;
       commandArgs = [];
       args = pinned.args;
+    }
+    if (provider === "claude" && account.kind === "apiKey") {
+      let key: string | null;
+      try { key = await readKeyFile(root, account.id); } catch { key = null; }
+      if (!key) throw new LauncherError("The API key is unavailable; replace the key in Accounts.");
+      env.ANTHROPIC_API_KEY = key;
     }
   }
   if (login) args = provider === "claude" ? ["auth", "login", "--claudeai"] : args[2] === "--browser" ? ["login"] : ["login", "--device-auth"];

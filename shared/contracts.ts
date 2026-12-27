@@ -8,7 +8,8 @@ export const missingCli = (provider: Provider): string => `${cliName[provider]} 
 export const LoginModeSchema = z.enum(["device", "browser"]);
 export const LoginSessionSchema = z.object({
   id: z.string(), accountId: z.string(), provider: ProviderSchema, mode: LoginModeSchema,
-  status: z.enum(["starting", "waiting", "verifying", "complete", "error"]),
+  status: z.enum(["starting", "waiting", "verifying", "confirm", "complete", "error"]),
+  confirmation: z.object({ id: z.string().uuid(), email: z.string(), organization: z.string(), chats: z.number().int().nonnegative() }).optional(),
   authorizationUrl: z.string().nullable(), userCode: z.string().nullable(),
   canSubmitCode: z.boolean(), error: z.string().nullable(), expiresAt: z.string().nullable(),
 });
@@ -60,8 +61,14 @@ export const BDDEV_USAGE: GatewayUsage = {
   kind: "endpoint", path: "/api/usage/token/", unit: "credits", divisor: 100000, label: "Credits",
   fields: { used: "data.total_used", limit: "data.total_granted", remaining: "data.total_available", plan: "data.name", unlimited: "data.unlimited_quota" },
 };
+export const AccountKindSchema = z.enum(["subscription", "apiKey"]);
+export type AccountKind = z.infer<typeof AccountKindSchema>;
 export const AccountSchema = z.object({
   id: z.string(), provider: ProviderSchema, label: z.string(),
+  kind: AccountKindSchema.default("subscription"),
+  canRestart: z.boolean().optional(),
+  boundSignIn: z.enum(["verify", "confirm", "separate"]).optional(),
+  keyHint: z.string().nullable().optional(),
   source: z.enum(["managed", "system", "linked", "gateway"]), baseUrl: z.string().optional(), usage: GatewayUsageSchema.optional(), email: z.string().nullable(),
   plan: z.string().nullable(), authStatus: z.enum(["ready", "needs_auth", "unknown", "error"]),
   createdAt: z.string(),
@@ -89,6 +96,7 @@ export const StateSchema = z.object({
   preferHeadroom: z.boolean().optional(),
   fallback: z.object({ claude: z.boolean(), codex: z.boolean() }).default({ claude: true, codex: true }),
   autoFailover: z.object({ claude: z.boolean(), codex: z.boolean() }).default({ claude: false, codex: false }),
+  keyFallback: z.object({ claude: z.boolean(), codex: z.boolean() }).default({ claude: false, codex: false }),
   integration: z.object({ enabled: z.boolean(), error: z.string().nullable() }),
   providers: z.object({ claude: ProviderStatusSchema, codex: ProviderStatusSchema }),
 });
@@ -128,6 +136,7 @@ export const UsageSnapshotSchema = z.object({
 export type UsageSnapshot = z.infer<typeof UsageSnapshotSchema>;
 const Empty = z.object({});
 const AccountId = z.object({ accountId: z.string().min(1) });
+export const ApiKeySchema = z.string().trim().min(20).max(512).regex(/^[A-Za-z0-9_-]+$/, "An API key has only letters, digits, - and _.");
 export const listAccounts = defineRpc({ name: "accounts.list", input: Empty, output: StateSchema });
 export const addAccount = defineRpc({ name: "accounts.add", input: z.object({ provider: ProviderSchema, label: z.string().trim().min(1).max(80) }), output: AccountSchema });
 export const GatewayInput = z.object({
@@ -156,6 +165,8 @@ export const linkProfile = defineRpc({ name: "claude.link", input: z.object({ na
 export const setHeadroom = defineRpc({ name: "claude.headroom", input: z.object({ enabled: z.boolean() }), output: Empty });
 export const moveCandidates = defineRpc({ name: "claude.move-candidates", input: AccountId, output: z.array(z.string()) });
 export const moveIdleAgent = defineRpc({ name: "claude.move-idle", input: z.object({ agentId: z.string().min(1), from: z.string(), to: z.string() }), output: z.object({ moved: z.boolean(), detail: z.string() }) });
+export const addApiKey = defineRpc({ name: "accounts.add-key", input: z.object({ provider: ProviderSchema, label: z.string().trim().min(1).max(80), key: ApiKeySchema }), output: AccountSchema });
+export const replaceApiKey = defineRpc({ name: "accounts.replace-key", input: AccountId.extend({ key: ApiKeySchema }), output: AccountSchema });
 export const renameAccount = defineRpc({ name: "accounts.rename", input: AccountId.extend({ label: z.string().trim().min(1).max(80) }), output: AccountSchema });
 export const removeAccount = defineRpc({ name: "accounts.remove", input: AccountId, output: Empty });
 export const HolderSchema = z.object({ agentId: z.string(), title: z.string().nullable(),
@@ -177,8 +188,10 @@ export const releaseAccount = defineRpc({ name: "accounts.release", input: Accou
 export const setDefaultAccount = defineRpc({ name: "accounts.default", input: z.object({ provider: ProviderSchema, accountId: z.string().nullable() }), output: Empty });
 export const setFallback = defineRpc({ name: "accounts.fallback", input: z.object({ provider: ProviderSchema, enabled: z.boolean() }), output: Empty });
 export const setAutoFailover = defineRpc({ name: "accounts.auto-failover", input: z.object({ provider: ProviderSchema, enabled: z.boolean() }), output: Empty });
+export const setKeyFallback = defineRpc({ name: "accounts.key-fallback", input: z.object({ provider: ProviderSchema, enabled: z.boolean() }), output: Empty });
 export const startLogin = defineRpc({ name: "auth.start", input: AccountId.extend({ mode: LoginModeSchema.optional() }), output: LoginSessionSchema });
 export const getLoginStatus = defineRpc({ name: "auth.status", input: AccountId.extend({ sessionId: z.string().min(1) }), output: LoginSessionSchema });
+export const confirmLogin = defineRpc({ name: "auth.confirm", input: AccountId.extend({ sessionId: z.string().min(1), confirmationId: z.string().uuid() }), output: LoginSessionSchema });
 export const submitLoginCode = defineRpc({ name: "auth.submit-code", input: AccountId.extend({ sessionId: z.string().min(1), code: z.string().trim().min(1).max(2048) }), output: LoginSessionSchema });
 export const checkLogin = defineRpc({ name: "auth.check", input: AccountId, output: AccountSchema });
 export const cancelLogin = defineRpc({ name: "auth.cancel", input: AccountId.extend({ sessionId: z.string().min(1).optional() }), output: AccountSchema });

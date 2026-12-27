@@ -1,5 +1,6 @@
+import { profileHome, profileRoot, validProfile } from "./profile-home";
 import { execFile } from "node:child_process";
-import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
@@ -37,7 +38,7 @@ export async function removeAccountCredentials(account: StoredAccount, registry:
   if (account.source !== "managed") throw new Error("Credentials for the current CLI cannot be removed through the plugin.");
   if (account.provider !== "claude" || (dependencies.platform ?? process.platform) !== "darwin") return;
   const home = resolve(account.home);
-  if (!isAbsolute(account.home) || basename(home) !== "claude" || basename(dirname(home)) !== account.id || basename(dirname(dirname(home))) !== "accounts" || home === resolve(registry.sourceHomes.claude)) throw new Error("Invalid isolated Claude profile path; deletion was refused.");
+  if (!isAbsolute(account.home) || home !== profileHome(profileRoot(account), account) || home === resolve(registry.sourceHomes.claude)) throw new Error("Invalid isolated Claude profile path; deletion was refused.");
   const suffix = createHash("sha256").update(account.home.normalize("NFC")).digest("hex").slice(0, 8);
   const user = process.env.USER;
   const args = ["delete-generic-password", "-a", user && /^[a-zA-Z0-9._-]+$/.test(user) ? user : "claude-code-user", "-s", `Claude Code-credentials-${suffix}`];
@@ -50,7 +51,7 @@ export async function removeAccountCredentials(account: StoredAccount, registry:
   try { await remove(args); } catch { throw new Error("Could not remove credentials for this Claude profile from Keychain. Check access and try again."); }
 }
 
-type Identity = Pick<StoredAccount, "identityKey" | "email" | "plan" | "authStatus">;
+type Identity = Pick<StoredAccount, "identityKey" | "email" | "plan" | "authStatus" | "recoveryPrincipal"> & { organization?: string };
 const empty = (authStatus: Identity["authStatus"]): Identity => ({ identityKey: null, email: null, plan: null, authStatus });
 const string = (value: unknown): string | null => typeof value === "string" && value.length > 0 && value.length < 1024 ? value : null;
 const identity = (provider: Provider, fields: Array<string | null>): string | null => fields.some(Boolean)
@@ -103,9 +104,8 @@ export async function signOutAccount(account: StoredAccount, registry: Registry,
     // profile directory redirected elsewhere, would delete another profile's sign-in.
     try { await assertManagedCommand(account.provider, command.slice(1)); }
     catch { throw new Error("CLI arguments are incompatible with isolated sign-in. Remove provider authentication overrides."); }
-    try {
-      if (!(await lstat(account.home)).isDirectory() || await realpath(account.home) !== join(await realpath(root), "accounts", account.id, account.provider)) throw new Error();
-    } catch { throw new Error("The isolated profile is missing or invalid. Remove the account and add it again."); }
+    try { if (!await validProfile(root, account)) throw new Error(); }
+    catch { throw new Error("The isolated profile is missing or invalid. Remove the account and add it again."); }
   }
   const result = await status(command, account.provider === "claude" ? ["auth", "logout"] : ["logout"], accountEnvironment(account, registry));
   return !result.failed && result.code === 0;
@@ -118,9 +118,8 @@ export async function probeAccount(account: StoredAccount, registry: Registry): 
     if (isHostGateway(account)) return empty("ready");
     if (account.source === "linked") await validateLinkedProfile(linkedCredentialHome(account));
     if (account.source === "managed" || account.source === "linked") {
-      if (!(await lstat(account.home)).isDirectory()) return empty("error");
-      const root = dirname(dirname(dirname(account.home)));
-      if (await realpath(account.home) !== join(await realpath(root), "accounts", account.id, account.provider)) return empty("error");
+      const root = profileRoot(account);
+      if (!await validProfile(root, account)) return empty("error");
       await assertManagedCommand(account.provider, accountCommand(registry, account.provider).slice(1));
       await prepareProfile({ provider: account.provider, home: account.home, sourceHome: registry.sourceHomes[account.provider], sourceEnvironment: registry.sourceEnvironment[account.provider] });
     }
@@ -134,7 +133,7 @@ export async function probeAccount(account: StoredAccount, registry: Registry): 
       if (value.loggedIn !== true) return negativeSignIn(account, registry, env);
       if (value.authMethod !== "claude.ai" && value.authMethod !== "oauth_token") return empty("unknown");
       const email = string(value.email), orgId = string(value.orgId);
-      return { identityKey: identity("claude", [email, orgId]), email, plan: string(value.subscriptionType), authStatus: "ready" };
+      return { ...(account.stagedRevision && orgId ? { organization: orgId } : {}), identityKey: identity("claude", [email, orgId]), recoveryPrincipal: email && orgId ? identity("claude", [email, orgId]) : null, email, plan: string(value.subscriptionType), authStatus: "ready" };
     }
     // `login status` intentionally has no JSON mode. Metadata comes only from this profile.
     if (!/logged in using chatgpt/i.test(`${result.stdout}\n${result.stderr}`)) return empty("unknown");
@@ -146,7 +145,16 @@ export async function probeAccount(account: StoredAccount, registry: Registry): 
     const details = (claims["https://api.openai.com/auth"] ?? access["https://api.openai.com/auth"] ?? {}) as Record<string, unknown>;
     const email = string(claims.email), accountId = string(auth.tokens.account_id) ?? string(details.chatgpt_account_id);
     if (!accountId) return empty("unknown");
-    return { identityKey: accountId, email, plan: string(details.chatgpt_plan_type), authStatus: "ready" };
+    // Only the access token authorizes requests. An ID token for another
+    // workspace member must never establish that person's recovery identity.
+    const accessIdentity = access["https://api.openai.com/auth"] as Record<string, unknown> | undefined;
+    const userId = string(accessIdentity?.chatgpt_user_id);
+    const idIdentity = claims["https://api.openai.com/auth"] as Record<string, unknown> | undefined;
+    const consistent = (!idIdentity?.chatgpt_user_id || idIdentity.chatgpt_user_id === userId)
+      && (!idIdentity?.chatgpt_account_id || idIdentity.chatgpt_account_id === accountId);
+    const recoveryPrincipal = userId && string(accessIdentity?.chatgpt_account_id) === accountId && consistent
+      ? identity("codex", [accountId, userId]) : null;
+    return { identityKey: accountId, recoveryPrincipal, email, plan: string(details.chatgpt_plan_type), authStatus: "ready" };
   } catch { return empty("error"); }
 }
 
@@ -173,7 +181,7 @@ export async function launchLogin(paseo: PaseoApi, store: AccountStore, accountI
   try { await assertManagedCommand(account.provider, accountCommand(registry, account.provider).slice(1)); }
   catch { throw new Error("CLI arguments are incompatible with isolated sign-in. Remove provider authentication overrides."); }
   try {
-    if (!(await lstat(account.home)).isDirectory() || await realpath(account.home) !== join(await realpath(store.root), "accounts", account.id, account.provider)) throw new Error();
+    if (!await validProfile(store.root, account)) throw new Error();
     await prepareProfile({ provider: account.provider, home: account.home, sourceHome: registry.sourceHomes[account.provider], sourceEnvironment: registry.sourceEnvironment[account.provider] });
   } catch { throw new Error("The isolated profile is missing or invalid. Check its settings or create the account again."); }
   await writeLaunchers(store);

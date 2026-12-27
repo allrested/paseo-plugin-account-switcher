@@ -32,7 +32,7 @@ const button=(tree:unknown,label:string)=>elements(tree).find(e=>e.type===Button
 const field=(tree:unknown,label:string)=>elements(tree).find(e=>e.type===Field&&e.props.accessibilityLabel===label)!;
 const choice=(tree:unknown,label:string)=>elements(tree).find(e=>e.type===Segmented&&e.props.label===label)!;
 const text=(tree:unknown)=>elements(tree).flatMap(e=>[e.props.children].flat()).filter(c=>typeof c==="string"||typeof c==="number").join(" ");
-const gateway=(extra:Partial<Account>={}):Account=>({id:"gw",provider:"claude",source:"gateway",label:"Proxy",baseUrl:"https://gw.example/v1",email:null,plan:null,authStatus:"ready",createdAt:"2026-11-22",login:null,...extra});
+const gateway=(extra:Partial<Account>={}):Account=>({id:"gw",provider:"claude",kind:"subscription",source:"gateway",label:"Proxy",baseUrl:"https://gw.example/v1",email:null,plan:null,authStatus:"ready",createdAt:"2026-11-22",login:null,...extra});
 function mount(account=gateway()){
   const props={account,theme:{colors:{}},host:{id:"host"},onChanged:vi.fn(),onClose:vi.fn()};
   return {props,render:()=>{fixture.render();return GatewayUsageForm(props as never);}};

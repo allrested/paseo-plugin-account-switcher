@@ -644,7 +644,7 @@ describe("confirmation token lifecycle", () => {
       await store.change(r => {
         r.integration.enabled = true;
         for (const a of r.accounts) a.authStatus = "ready";
-        r.bindings.push({ agentId: "agent-1", provider: "codex", currentAccountId: null, pendingAccountId: null, launchAccountId: work.id, launchToken: token, status: "ready", error: null, registrationObserved: true });
+        r.bindings.push({ agentId: "agent-1", provider: "codex", currentAccountId: null, pendingAccountId: null, launchAccountId: work.id, launchToken: token, status: "ready", error: null, registrationObserved: true, returnTo: null });
       });
       await mkdir(join(home, "receipts"), { recursive: true });
       await writeFile(join(home, "receipts", "agent-1.json"), JSON.stringify({ accountId: work.id, launchToken: token }));
@@ -865,4 +865,19 @@ describe("native reload", () => {
     await expect(controller.switcher(lazy).apply("broken-agent")).rejects.toThrow(/^The native agent reload failed\. Check the agent status and try again\.$/);
     expect(log).toHaveBeenCalledWith(expect.stringMatching(/broken-agent with paseo failed \(code 1\): .* Error: Cannot find module '\/agent'$/));
   });
+});
+
+it("checks a signed-out managed Claude account for CLI renewal without moving bound agents",async()=>{
+ const controller=await start();
+ const account=await controller.store.add("claude","Work");
+ await controller.store.prepare("archived","claude",account.id);
+ await controller.store.change(r=>{r.commands.claude=["fixture-cli"];r.bindings[0].currentAccountId=account.id;});
+ const before=await controller.store.read();
+ expect((await controller.store.snapshot()).accounts.find(a=>a.id===account.id)?.boundSignIn).toBe("confirm");
+ mocks.renewExpiredClaudeToken.mockResolvedValue(true);
+ const checked=await controller.finishLogin(account.id);
+ expect(mocks.renewExpiredClaudeToken).toHaveBeenCalledOnce();
+ expect(mocks.renewExpiredClaudeToken.mock.invocationCallOrder[0]).toBeLessThan(mocks.probeAccount.mock.invocationCallOrder[0]);
+ expect(checked.authStatus).toBe("ready");
+ expect((await controller.store.read()).bindings).toEqual(before.bindings);
 });
