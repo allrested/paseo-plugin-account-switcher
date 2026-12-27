@@ -3,7 +3,7 @@ import { Modal } from "@getpaseo/plugin/client/react-native";
 import { SettingsAction, SettingsCard, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
-import { isGateway, isHostGateway, hasSignIn, cancelLogin, checkLogin, refreshUsage, rotateGateway, removeAccount, renameAccount, setDefaultAccount, startLogin, signOut, accountHolders, releaseAccount,
+import { isGateway, isHostGateway, hasSignIn, cancelLogin, checkLogin, refreshUsage, rotateGateway, removeAccount, renameAccount, setDefaultAccount, startLogin, signOut, accountHolders, releaseAccount, releaseTarget,
   type Account, type AccountState, type Holder, type LoginSession, type ReleaseResult, type UsageSnapshot } from "../shared/contracts";
 import type { AccountsProps } from "./accounts";
 import { accountRemovalBlockers, canSignOut, holderTag, signInFeedback, signOutNotes, visibleSignInFeedback } from "./account-state";
@@ -51,8 +51,8 @@ export function AccountCard({ account, state, snapshot, checksOff, now, theme, l
   // Without the list the dialog falls back to the bindings it already has.
   const loadHolders = () => fetchHolders({ accountId: account.id }).then(setHolders, () => setHolders(null));
   const openRemove = () => { setNotice(null); setReleased([]); setHolders(null); setPanel("remove"); void loadHolders(); };
-  const defaultId = state.defaults[account.provider];
-  const moveTarget = defaultId && defaultId !== account.id ? state.accounts.find(item => item.id === defaultId) : undefined;
+  const moveTargetId = releaseTarget(state, account);
+  const moveTarget = moveTargetId ? state.accounts.find(item => item.id === moveTargetId) : undefined;
   const moveAll = () => action.run(async () => { setReleased(await release({ accountId: account.id })); await loadHolders(); });
   const beginLogin = (mode?: LoginMode) => action.run(async () => {
     setNotice(null);
