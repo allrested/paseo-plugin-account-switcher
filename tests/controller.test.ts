@@ -855,6 +855,41 @@ describe("native reload", () => {
     expect(log).toHaveBeenCalledWith("Native reload of agent sdk-broken failed: session at /private/path would not open");
     expect(mocks.execFile.mock.calls.filter(call => (call[1] as string[]).includes("reload"))).toEqual([]);
   });
+  // Paseo gives the previous session three seconds to close, and a Codex app-server that ignores SIGTERM is only killed
+  // after that. The daemon keeps the pending close for a retry, which then finds the session closed.
+  const closing = "Timed out closing previous session during refresh requestType=refresh_agent_request code=agent_refresh_failed";
+  it("reloads again when Paseo timed out closing the previous session", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { controller, account, lazy } = await lazyFixture("slow-agent");
+    controller.reloadRetryMs = 0;
+    const reload = vi.fn(async () => null).mockRejectedValueOnce(new Error(closing));
+    const handle = lazy.agents.ref("slow-agent");
+    const withSdk = { agents: { ref: () => ({ ...handle, reload }) } } as unknown as PaseoApi;
+    await expect(controller.switcher(withSdk).apply("slow-agent")).resolves.toMatchObject({ currentAccountId: account.id, status: "ready" });
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
+  it("gives up after three reloads that timed out closing the previous session, and repeats no other failure", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { controller, lazy } = await lazyFixture("stuck-agent");
+    controller.reloadRetryMs = 0;
+    const handle = lazy.agents.ref("stuck-agent");
+    const stuck = vi.fn(async () => { throw new Error(closing); });
+    await expect(controller.reloadAgent({ agents: { ref: () => ({ ...handle, reload: stuck }) } } as unknown as PaseoApi, "stuck-agent")).rejects.toThrow(/^The native agent reload failed\./);
+    expect(stuck).toHaveBeenCalledTimes(3);
+    const broken = vi.fn(async () => { throw new Error("Agent not found"); });
+    await expect(controller.reloadAgent({ agents: { ref: () => ({ ...handle, reload: broken }) } } as unknown as PaseoApi, "stuck-agent")).rejects.toThrow(/^The native agent reload failed\./);
+    expect(broken).toHaveBeenCalledTimes(1);
+  });
+  it("runs the CLI reload again when Paseo timed out closing the previous session", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.execFile.mockImplementationOnce((...args: unknown[]) => {
+      (args.at(-1) as (error: Error) => void)(Object.assign(new Error("Command failed"), { code: 1, signal: null, stderr: `Error: ${closing}\n` }));
+    });
+    const { controller, account, lazy } = await lazyFixture("slow-cli-agent");
+    controller.reloadRetryMs = 0;
+    await expect(controller.switcher(lazy).apply("slow-cli-agent")).resolves.toMatchObject({ currentAccountId: account.id, status: "ready" });
+    expect(mocks.execFile.mock.calls.filter(call => (call[1] as string[]).includes("reload"))).toHaveLength(2);
+  });
   it("keeps the cause of a failed reload in the plugin log and out of the chat", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     mocks.execFile.mockImplementationOnce((...args: unknown[]) => {
