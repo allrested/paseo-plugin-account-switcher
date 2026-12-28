@@ -708,34 +708,42 @@ export class AccountController {
   if(typeof pid!=="number"||!Number.isInteger(pid)||pid<=0||typeof accountId!=="string"||typeof at!=="string"||!Number.isFinite(Date.parse(at)))return undefined;
   return await receiptProcessRuns(pid,at)?accountId:null;
  }
+ /** How long to wait before a reload is tried again after Paseo timed out closing the previous session. */
+ reloadRetryMs=1000;
  /** Has Paseo reload the agent: its CLI process ends and its session resumes, idle, with its history. When the new
-  * process starts is up to Paseo and the provider: at once for Codex, on first use for others. A turn in progress is canceled. */
+  * process starts is up to Paseo and the provider: at once for Codex, on first use for others. A turn in progress is canceled.
+  * Paseo gives the previous session three seconds to close and fails the reload after that, leaving the agent with a
+  * closed session; a Codex app-server that does not exit on SIGTERM is killed only then. The daemon keeps that pending
+  * close for the next request, so the reload is tried again, up to three times in all. */
  async reloadAgent(paseo:PaseoApi,id:string):Promise<void>{
   const agent=paseo.agents.ref(id) as {reload?:()=>Promise<unknown>};
-  // From Paseo 0.14 the SDK sends the request the CLI would, with no process to start and no daemon address to find.
-  if(agent.reload){
-   try{await agent.reload();}
-   catch(error){
-    console.error(`Native reload of agent ${id} failed: ${stripVTControlCharacters(error instanceof Error?error.message:String(error)).replace(/\s+/g," ").trim().slice(0,500)||"no output"}`);
-    throw new SwitchRefusal("The native agent reload failed. Check the agent status and try again.");
+  const clean=(text:unknown)=>stripVTControlCharacters(String(text??"")).replace(/\s+/g," ").trim().slice(0,500)||"no output";
+  for(let attempt=1;;attempt++){
+   // The chat gets the refusal; the cause, which can name local paths, goes only to the plugin log.
+   let cause:string;
+   // From Paseo 0.14 the SDK sends the request the CLI would, with no process to start and no daemon address to find.
+   if(agent.reload){
+    try{await agent.reload();return;}
+    catch(error){cause=clean(error instanceof Error?error.message:error);console.error(`Native reload of agent ${id} failed: ${cause}`);}
+   }else{
+    const config=JSON.parse(await readFile(join(dirname(this.store.root),"config.json"),"utf8"));
+    const listen=config.daemon?.listen;
+    if(typeof listen!=="string"||!listen)throw new SwitchRefusal("Could not identify the daemon for reload.");
+    const host=listen.replace(/^0\.0\.0\.0:/,"127.0.0.1:");
+    const cli=paseoCli();let command=cli.command;
+    const reload=(file:string)=>execFileAsync(file,["agent","reload",id,"--json","--host",host],{timeout:120_000,maxBuffer:1024*1024,env:cli.env});
+    try{
+     // A CLI that could not start reloaded nothing, so `paseo` on PATH can still try. One that ran and failed is not repeated.
+     await reload(command).catch(error=>{const code=(error as {code?:unknown}).code;if(command==="paseo"||(code!=="ENOENT"&&code!=="EACCES"))throw error;command="paseo";return reload(command);});
+     return;
+    }catch(error){
+     const {code,signal,stderr}=error as {code?:unknown;signal?:unknown;stderr?:unknown};
+     cause=clean(stderr);
+     console.error(`Native reload of agent ${id} with ${command} failed (${signal?`signal ${signal}`:`code ${code}`}): ${cause}`);
+    }
    }
-  }else{
-   const config=JSON.parse(await readFile(join(dirname(this.store.root),"config.json"),"utf8"));
-   const listen=config.daemon?.listen;
-   if(typeof listen!=="string"||!listen)throw new SwitchRefusal("Could not identify the daemon for reload.");
-   const host=listen.replace(/^0\.0\.0\.0:/,"127.0.0.1:");
-   const cli=paseoCli();let command=cli.command;
-   const reload=(file:string)=>execFileAsync(file,["agent","reload",id,"--json","--host",host],{timeout:120_000,maxBuffer:1024*1024,env:cli.env});
-   try{
-    // A CLI that could not start reloaded nothing, so `paseo` on PATH can still try. One that ran and failed is not repeated.
-    await reload(command).catch(error=>{const code=(error as {code?:unknown}).code;if(command==="paseo"||(code!=="ENOENT"&&code!=="EACCES"))throw error;command="paseo";return reload(command);});
-   }
-   catch(error){
-    // The chat gets the refusal; the cause, which can name local paths, goes only to the plugin log.
-    const {code,signal,stderr}=error as {code?:unknown;signal?:unknown;stderr?:unknown};
-    console.error(`Native reload of agent ${id} with ${command} failed (${signal?`signal ${signal}`:`code ${code}`}): ${stripVTControlCharacters(String(stderr??"")).replace(/\s+/g," ").trim().slice(0,500)||"no output"}`);
-    throw new SwitchRefusal("The native agent reload failed. Check the agent status and try again.");
-   }
+   if(attempt>=3||!/closing previous session/i.test(cause))throw new SwitchRefusal("The native agent reload failed. Check the agent status and try again.");
+   await new Promise(done=>setTimeout(done,this.reloadRetryMs));
   }
  }
  switcher(paseo:PaseoApi):SwitchService {
